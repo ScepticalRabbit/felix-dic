@@ -272,12 +272,180 @@ def prep_test_datasets() -> None:
     print("[done] test datasets prepared")
 
 
+def prep_ex09_stereo_platehole() -> None:
+    out_dir = DATA_ROOT / "examples" / "ex09_stereo_platehole"
+    img_dir = out_dir / "images"
+    meta_path = out_dir / "meta.json"
+    if meta_path.exists():
+        print(f"[skip] ex09 already prepared at {out_dir}")
+        return
+
+    print("[prep] Preparing ex09 stereo plate-with-hole images...")
+    images = render.create_example_images_platehole()
+    ref0_src = Path(images.cam0_reference)
+    ref1_src = Path(images.cam1_reference)
+    def0_srcs = (
+        sorted(Path(images.cam0_deformed).parent.glob(
+            Path(images.cam0_deformed).name
+        ))
+        if isinstance(images.cam0_deformed, (str, Path))
+        else [Path(pp) for pp in images.cam0_deformed]
+    )
+    def1_srcs = (
+        sorted(Path(images.cam1_deformed).parent.glob(
+            Path(images.cam1_deformed).name
+        ))
+        if isinstance(images.cam1_deformed, (str, Path))
+        else [Path(pp) for pp in images.cam1_deformed]
+    )
+
+    ref0_dst = _copy_if_needed(ref0_src, img_dir / ref0_src.name)
+    ref1_dst = _copy_if_needed(ref1_src, img_dir / ref1_src.name)
+    def0_dsts = [_copy_if_needed(pp, img_dir / pp.name) for pp in def0_srcs]
+    def1_dsts = [_copy_if_needed(pp, img_dir / pp.name) for pp in def1_srcs]
+
+    calib_src = Path(data.dic_ex08_stereo_calibration())
+    calib_dst = _copy_if_needed(calib_src, out_dir / "calib.txt")
+
+    roi = dic.RegionOfInterest(ref0_src)
+    roi.read_yaml(data.dic_ex02_roi())
+    roi_path = out_dir / "roi_mask.bin"
+    _save_roi_bytes(roi.mask, roi_path)
+
+    with Image.open(ref0_dst) as im:
+        width, height = im.size
+
+    seed_list = [int(v) for v in np.asarray(roi.seed).ravel().tolist()]
+    _save_meta(
+        {
+            "width": width,
+            "height": height,
+            "ref0": str(ref0_dst.relative_to(REPO_ROOT)),
+            "ref1": str(ref1_dst.relative_to(REPO_ROOT)),
+            "def0": [str(pp.relative_to(REPO_ROOT)) for pp in def0_dsts],
+            "def1": [str(pp.relative_to(REPO_ROOT)) for pp in def1_dsts],
+            "calib": str(calib_dst.relative_to(REPO_ROOT)),
+            "roi_mask": str(roi_path.relative_to(REPO_ROOT)),
+            "seed": seed_list,
+            "subset_size": 31,
+            "subset_step": 10,
+            "max_displacement": 10,
+        },
+        meta_path,
+    )
+    print(f"[done] ex09 prepared ({len(def0_dsts)} deformed stereo pairs)")
+
+
+def prep_ex10_dic_chal() -> None:
+    out_dir = DATA_ROOT / "examples" / "ex10_dic_chal"
+    img_dir = out_dir / "images"
+    meta_path = out_dir / "meta.json"
+    if meta_path.exists():
+        print(f"[skip] ex10 already prepared at {out_dir}")
+        return
+
+    print("[prep] Preparing ex10 stereo DIC challenge images...")
+    ref0_src = Path(data.dic_chal_3d_cam0())
+    ref1_src = Path(data.dic_chal_3d_cam1())
+    ref0_dst = _copy_if_needed(ref0_src, img_dir / ref0_src.name)
+    ref1_dst = _copy_if_needed(ref1_src, img_dir / ref1_src.name)
+
+    calib_src = Path(data.dic_ex10_dic_chal_calibration())
+    calib_dst = _copy_if_needed(calib_src, out_dir / "calib.txt")
+
+    roi = dic.RegionOfInterest(ref0_src)
+    roi.read_yaml(data.dic_ex10_dic_chal_roi())
+    roi_path = out_dir / "roi_mask.bin"
+    _save_roi_bytes(roi.mask, roi_path)
+
+    with Image.open(ref0_dst) as im:
+        width, height = im.size
+
+    seed_list = [int(v) for v in np.asarray(roi.seed).ravel().tolist()]
+    _save_meta(
+        {
+            "width": width,
+            "height": height,
+            "ref0": str(ref0_dst.relative_to(REPO_ROOT)),
+            "ref1": str(ref1_dst.relative_to(REPO_ROOT)),
+            "calib": str(calib_dst.relative_to(REPO_ROOT)),
+            "roi_mask": str(roi_path.relative_to(REPO_ROOT)),
+            "seed": seed_list,
+            "subset_size": 27,
+            "subset_step": 2,
+        },
+        meta_path,
+    )
+    print(f"[done] ex10 prepared ({width}x{height})")
+
+
+def prep_stereo_test_datasets() -> None:
+    out_dir = DATA_ROOT / "tests"
+    meta_path = out_dir / "stereo_meta.json"
+    if meta_path.exists():
+        print(f"[skip] stereo test datasets already prepared at {out_dir}")
+        return
+
+    print("[prep] Preparing pyvale 3D stereo DIC test datasets...")
+    rigid_dir = out_dir / "plate_rigid"
+
+    ref0 = Path(data.dic_plate_rigid_cam0_ref())
+    ref1 = Path(data.dic_plate_rigid_cam1_ref())
+    def0_pat = data.dic_plate_rigid_cam0_def_small()
+    def1_pat = data.dic_plate_rigid_cam1_def_small()
+    def0_files = (
+        sorted(def0_pat)
+        if isinstance(def0_pat, list)
+        else sorted(Path(def0_pat).parent.glob(Path(def0_pat).name))
+    )
+    def1_files = (
+        sorted(def1_pat)
+        if isinstance(def1_pat, list)
+        else sorted(Path(def1_pat).parent.glob(Path(def1_pat).name))
+    )
+
+    ref0_dst = _copy_if_needed(ref0, rigid_dir / ref0.name)
+    ref1_dst = _copy_if_needed(ref1, rigid_dir / ref1.name)
+    def0_dsts = [_copy_if_needed(pp, rigid_dir / pp.name) for pp in def0_files]
+    def1_dsts = [_copy_if_needed(pp, rigid_dir / pp.name) for pp in def1_files]
+
+    pyvale_test_dir = REPO_ROOT.parent / "pyvale" / "tests" / "dic"
+    calib_hole_dst = _copy_if_needed(
+        pyvale_test_dir / "calib_hole.txt",
+        out_dir / "calib_hole.txt",
+    )
+    calib_rigid_dst = _copy_if_needed(
+        pyvale_test_dir / "calib_rigid.txt",
+        out_dir / "calib_rigid.txt",
+    )
+
+    _save_meta(
+        {
+            "rigid_ref0": str(ref0_dst.relative_to(REPO_ROOT)),
+            "rigid_ref1": str(ref1_dst.relative_to(REPO_ROOT)),
+            "rigid_def0_small": [
+                str(pp.relative_to(REPO_ROOT)) for pp in def0_dsts
+            ],
+            "rigid_def1_small": [
+                str(pp.relative_to(REPO_ROOT)) for pp in def1_dsts
+            ],
+            "calib_hole": str(calib_hole_dst.relative_to(REPO_ROOT)),
+            "calib_rigid": str(calib_rigid_dst.relative_to(REPO_ROOT)),
+        },
+        meta_path,
+    )
+    print("[done] stereo test datasets prepared")
+
+
 def main() -> None:
     prep_ex02_plate_with_hole()
     prep_ex04_dic_challenge()
     prep_ex06_incremental()
+    prep_ex09_stereo_platehole()
+    prep_ex10_dic_chal()
     prep_ex11_crack_detection()
     prep_test_datasets()
+    prep_stereo_test_datasets()
 
 
 if __name__ == "__main__":

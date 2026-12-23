@@ -314,7 +314,7 @@ pub fn FftWorkspace(comptime Real: type) type {
             };
         }
 
-        fn zeroNormRefCentered(
+        pub fn zeroNormRefCentered(
             self: *Self,
             ss_size_x: usize,
             ss_size_y: usize,
@@ -424,6 +424,73 @@ pub fn FftWorkspace(comptime Real: type) type {
                 val.* = @floatCast(normed);
             }
             return true;
+        }
+
+        pub fn zeroNormDefFull(self: *Self) bool {
+            const total = self.size_x * self.size_y;
+            const inv_n = 1.0 / @as(f64, @floatFromInt(total));
+            var mean: f64 = 0.0;
+            for (self.ss_def.vals) |val| {
+                mean += @floatCast(val);
+            }
+            mean *= inv_n;
+
+            var variance: f64 = 0.0;
+            for (self.ss_def.vals) |val| {
+                const diff = @as(f64, @floatCast(val)) - mean;
+                variance += diff * diff;
+            }
+            const std_dev = @sqrt(variance * inv_n);
+            if (std_dev < 1e-10) {
+                return false;
+            }
+            const inv_std = 1.0 / std_dev;
+            for (self.ss_def.vals) |*val| {
+                const raw_v: f64 = @floatCast(val.*);
+                val.* = @floatCast((raw_v - mean) * inv_std);
+            }
+            return true;
+        }
+
+        pub fn fillRefSubsetAtCentre(
+            self: *Self,
+            cx: f64,
+            cy: f64,
+            ss_size_x: usize,
+            ss_size_y: usize,
+            interp_ref: *const interp_mod.Interpolator,
+        ) void {
+            const px_hori: isize = @intCast(interp_ref.pxHori());
+            const px_vert: isize = @intCast(interp_ref.pxVert());
+            const win_half_x = halfOffset(self.size_x);
+            const win_half_y = halfOffset(self.size_y);
+            const ss_half_x = halfOffset(ss_size_x);
+            const ss_half_y = halfOffset(ss_size_y);
+            const win_origin_x = win_half_x - ss_half_x;
+            const win_origin_y = win_half_y - ss_half_y;
+
+            @memset(self.ss_ref.vals, 0);
+
+            for (0..ss_size_y) |rr| {
+                const px_y = (cy - ss_half_y) + @as(f64, @floatFromInt(rr));
+                const ipx_y: isize = @intFromFloat(@round(px_y));
+                const target_y: usize = @intFromFloat(
+                    @round(win_origin_y + @as(f64, @floatFromInt(rr))),
+                );
+                for (0..ss_size_x) |cc| {
+                    const px_x = (cx - ss_half_x) + @as(f64, @floatFromInt(cc));
+                    const ipx_x: isize = @intFromFloat(@round(px_x));
+                    const target_x: usize = @intFromFloat(
+                        @round(win_origin_x + @as(f64, @floatFromInt(cc))),
+                    );
+                    const idx_win = target_y * self.size_x + target_x;
+                    if (ipx_x < 0 or ipx_x >= px_hori or ipx_y < 0 or ipx_y >= px_vert) {
+                        self.ss_ref.vals[idx_win] = 0;
+                    } else {
+                        self.ss_ref.vals[idx_win] = @floatCast(interp_ref.eval(px_x, px_y));
+                    }
+                }
+            }
         }
 
         pub fn singleWindowFftccPeakCentre(

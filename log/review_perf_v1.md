@@ -1,0 +1,19 @@
+# Felix DIC performance experiments
+
+Static review of 6cd3cea against CAVL Performance §§3–8 and Zig §§5–7 at aab1d07. Paths start at src/felix/zig. These are unmeasured hypotheses in suggested test order. Profile first and promote candidates that account for substantial elapsed time.
+
+## Comparison protocol
+
+Use the unchanged revision as A and one change per B. Start with `zig build bench-ex04 -Doptimize=ReleaseFast -- --threads 1 --runs 11` (file pair, multiwindow RG, affine ICGN, ZNSSD). Repeat at four threads and cross-check with bench-ex02. Alternate warmed A/B batches on the same machine. Record CPU, Zig version, revisions, f64, effective SIMD settings, thread count, image and subset geometry. Report median and range, subsets/s and scaling. Instrument preparation and correlation separately alongside total calculation time. Label extra fixtures below separately from the supplied benchmarks.
+
+Check all subsets against A and existing parity fixtures before accepting a gain. Compare displacement, cost, ZNCC, status, iterations and failed counts with unchanged tolerances. Include flat patches, border samples and rejected steps. Establish baseline run-to-run variation for threaded scans. Reject gains from skipped work or changed convergence. Require repeatable improvements beyond timing variation and report peak memory.
+
+## Numbered A/B tests
+
+1. **Reuse accepted ICGN samples** (optimizer.zig 370–505). A evaluates the trial and resamples the same parameters on the next iteration. B carries forward the accepted values, mean, norm and cost. Invalidate on rejection because the buffer then holds the wrong trial. Count interpolations per iteration and time high-iteration subsets with backtracking.
+2. **Decode the first TIFF once** (engine.zig 82–98, 192–196, 273). A reads and frees frame zero for dimensions then loads it again. B passes the decoded image through preparation and releases it immediately afterwards. Compare decode counts and warm-cache file-pair latency. Use in-memory input as a control.
+3. **Combine reference derivatives** (optimizer.zig 299–304, interp.zig 658–681). A calls both derivative methods per pixel. B shares basis and stencil loads using evalAndDerivs where the extra intensity work is cheap. Benchmark B-spline and Hermite separately. Check derivative agreement at edges and time Hessian preparation.
+4. **Remove ICGN coordinate stores** (optimizer.zig 542–547). A writes two f64 coordinates per warped pixel. B keeps them local after confirming no downstream reader needs them. Preserve FALM’s coordinate reads at 759–760. Check generated stores and correlation time across subset sizes.
+5. **Fuse current cost and gradient** (optimizer.zig 391–409, 566–580). A forms normalised residuals twice. B accumulates both in one pass after statistics, keeping trial evaluations cost-only. Preserve summation order and invalid-norm handling. Compare cycles per pixel for SSD and ZNSSD and check for register spills. Test independently of item 1 since cached costs change the opportunity.
+6. **Reuse worker scratch across frames** (scans.zig 48–68, 205–218, rg.zig 146–159). A constructs two subsets and an optimizer on worker entry. B prepares one set per active worker and resets mutable state between jobs. Compare allocation counts, peak bytes and latency on one pair versus a long raster and RG sequence. Check for stale initial guesses.
+7. **Transfer the previous interpolator on reference update** (engine.zig 273–302, 359–360, 404–405). A reloads and prepares the preceding image. B retains the previous deformed interpolator when needed and transfers ownership once. Compare preparation time and peak bytes for every-frame, occasional and disabled updates. Verify identical update frames and propagated ROI masks. Resolve the reload cleanup issue in the style review before fault testing.

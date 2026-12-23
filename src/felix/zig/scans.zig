@@ -6,6 +6,7 @@
 // --------------------------------------------------------------------------------------
 
 const std = @import("std");
+const lagomath = @import("lagomath");
 const config = @import("config.zig");
 const fourier_mod = @import("fourier.zig");
 const interp_mod = @import("interp.zig");
@@ -14,7 +15,14 @@ const optimizer_mod = @import("optimizer.zig");
 const parachunkexec = @import("parachunkexec.zig");
 const results_mod = @import("results.zig");
 const rg_mod = @import("rg.zig");
+const stereo_mod = @import("stereo.zig");
 const subset_mod = @import("subset.zig");
+
+pub const StereoSeedInfo = struct {
+    fundamental: lagomath.Mat(3, 3, f64),
+    temporal_u: ?[]const f64 = null,
+    temporal_v: ?[]const f64 = null,
+};
 
 pub const ScanError = error{
     SeedInactive,
@@ -281,6 +289,7 @@ fn processSeedsAndRunRg(
     results_ref: *const results_mod.ResultArrays,
     fft_u: ?[]const f64,
     fft_v: ?[]const f64,
+    stereo_info: ?StereoSeedInfo,
     results_def: *results_mod.ResultArrays,
 ) !void {
     const size_x: usize = @intCast(ss_grid.size_x);
@@ -321,7 +330,7 @@ fn processSeedsAndRunRg(
         var fft_f64: ?fourier_mod.FftWorkspace(f64) = null;
         defer if (fft_f64) |*ws| ws.deinit(allocator);
 
-        if (fft_u == null) {
+        if (fft_u == null and stereo_info == null) {
             if (conf.fft_precision == .f32) {
                 fft_f32 = try fourier_mod.FftWorkspace(f32).init(allocator, win_x, win_y);
             } else {
@@ -347,7 +356,28 @@ fn processSeedsAndRunRg(
             ss_ref.fillFromCentreCoords(cx, cy, interp_ref);
             ss_ref.shiftToLocalCoordinates(cx, cy);
 
-            if (fft_u != null and fft_v != null) {
+            if (stereo_info) |sinfo| {
+                const offset_x = if (sinfo.temporal_u) |tu| tu[idx] else 0.0;
+                const offset_y = if (sinfo.temporal_v) |tv| tv[idx] else 0.0;
+                const epi_x: usize = @intCast(2 * conf.epi_search_distance);
+                const epi_h = 2 * conf.epi_distance_threshold + ss_grid.size_y;
+                const epi_y: usize = @intCast(epi_h);
+                try stereo_mod.getRigidTranslationFromRectifiedFft(
+                    allocator,
+                    cx,
+                    cy,
+                    size_x,
+                    size_y,
+                    epi_x,
+                    epi_y,
+                    sinfo.fundamental,
+                    interp_ref,
+                    interp_def,
+                    offset_x,
+                    offset_y,
+                    opt.params[0..opt.num_params],
+                );
+            } else if (fft_u != null and fft_v != null) {
                 opt.copyParamsFromFft(idx, fft_u.?, fft_v.?);
             } else {
                 const peak = if (fft_f32) |*ws|
@@ -505,6 +535,35 @@ pub fn runSinglewindowRg(
         results_ref,
         null,
         null,
+        null,
+        results_def,
+    );
+}
+
+pub fn runSinglewindowRgStereo(
+    allocator: std.mem.Allocator,
+    exec: *parachunkexec.ParaChunkExecutor,
+    interp_ref: *const interp_mod.Interpolator,
+    interp_def: *const interp_mod.Interpolator,
+    ss_grid: *const subset_mod.SubsetGrid,
+    conf: config.Config,
+    snapped_seeds: []const config.SeedPoint,
+    results_ref: *const results_mod.ResultArrays,
+    stereo_info: StereoSeedInfo,
+    results_def: *results_mod.ResultArrays,
+) !void {
+    try processSeedsAndRunRg(
+        allocator,
+        exec,
+        interp_ref,
+        interp_def,
+        ss_grid,
+        conf,
+        snapped_seeds,
+        results_ref,
+        null,
+        null,
+        stereo_info,
         results_def,
     );
 }
@@ -539,6 +598,7 @@ pub fn runMultiwindowRg(
         results_ref,
         finest.u,
         finest.v,
+        null,
         results_def,
     );
 }

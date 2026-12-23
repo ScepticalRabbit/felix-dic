@@ -6,6 +6,7 @@
 // --------------------------------------------------------------------------------------
 
 const std = @import("std");
+const calib_mod = @import("calib.zig");
 const config = @import("config.zig");
 const image_mod = @import("image.zig");
 const interp_mod = @import("interp.zig");
@@ -15,6 +16,7 @@ const results_mod = @import("results.zig");
 const roi_update = @import("roi_update.zig");
 const scalingpolicy = @import("scalingpolicy.zig");
 const scans = @import("scans.zig");
+const stereo_mod = @import("stereo.zig");
 const subset_mod = @import("subset.zig");
 
 pub fn shouldUpdateRef(
@@ -467,6 +469,404 @@ fn calculate2dCore(
                 fname,
             );
         }
+    }
+
+    return out_results;
+}
+
+/// Runs 3D stereo DIC on in-memory images.
+/// `images_cam0` and `images_cam1` each contain `[ref, def_0, def_1, ...]`.
+pub fn calculate3dImages(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    images_cam0: []const image_mod.Image,
+    images_cam1: []const image_mod.Image,
+    roi_mask: []const bool,
+    calib: calib_mod.Calib,
+    conf: config.Config,
+) !results_mod.DicResults {
+    if (images_cam0.len < 2 or images_cam0.len != images_cam1.len) {
+        return error.ImageDimensionMismatch;
+    }
+    const width = images_cam0[0].width;
+    const height = images_cam0[0].height;
+    for (images_cam0) |img| {
+        if (img.width != width or img.height != height) {
+            return error.ImageDimensionMismatch;
+        }
+    }
+    for (images_cam1) |img| {
+        if (img.width != width or img.height != height) {
+            return error.ImageDimensionMismatch;
+        }
+    }
+    return calculate3dCore(
+        allocator,
+        io,
+        .{ .in_memory = images_cam0 },
+        .{ .in_memory = images_cam1 },
+        width,
+        height,
+        roi_mask,
+        calib,
+        conf,
+    );
+}
+
+/// Runs 3D stereo DIC on TIFF image paths.
+/// `paths_cam0` and `paths_cam1` each contain `[ref, def_0, def_1, ...]`.
+pub fn calculate3dFiles(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    paths_cam0: []const []const u8,
+    paths_cam1: []const []const u8,
+    roi_mask: []const bool,
+    calib: calib_mod.Calib,
+    conf: config.Config,
+) !results_mod.DicResults {
+    if (paths_cam0.len < 2 or paths_cam0.len != paths_cam1.len) {
+        return error.ImageDimensionMismatch;
+    }
+    var ref_img = try image_mod.readTiff(allocator, paths_cam0[0]);
+    const width = ref_img.width;
+    const height = ref_img.height;
+    ref_img.deinit(allocator);
+    return calculate3dCore(
+        allocator,
+        io,
+        .{ .file_paths = paths_cam0 },
+        .{ .file_paths = paths_cam1 },
+        width,
+        height,
+        roi_mask,
+        calib,
+        conf,
+    );
+}
+
+fn calculate3dCore(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    source_l: ImageSource,
+    source_r: ImageSource,
+    width: usize,
+    height: usize,
+    roi_mask: []const bool,
+    calib: calib_mod.Calib,
+    conf: config.Config,
+) !results_mod.DicResults {
+    _ = io;
+    if (conf.scan_method != .multiwindow_rg and conf.scan_method != .singlewindow_rg) {
+        return error.UnsupportedIncrementalMethod;
+    }
+    try config.validateConfig(conf, width, height, roi_mask);
+
+    var mwconf = try config.initMultiwindowConfig(allocator, conf, width, height);
+    defer mwconf.deinit(allocator);
+
+    const snapped_seeds = try config.snapSeedsToGrid(allocator, conf, roi_mask, width, height);
+    defer allocator.free(snapped_seeds);
+
+    const worker_budget = scalingpolicy.resolveWorkerBudget(conf.num_threads);
+    var pool = scalingpolicy.ManagedThreadPool.init(allocator, worker_budget);
+    defer pool.deinit();
+    var exec = pool.executor();
+
+    const num_def_img = source_l.count() - 1;
+    const num_params = conf.shape_func.numParams();
+
+    var pyramid = multiwindow_mod.MultiwindowPyramid.init(mwconf);
+    defer pyramid.deinit(allocator);
+
+    var ss_grid_l: subset_mod.SubsetGrid = switch (conf.scan_method) {
+        .multiwindow_rg => blk: {
+            try pyramid.build(allocator, roi_mask, conf, width, height);
+            break :blk try pyramid.back().grid.clone(allocator);
+        },
+        .singlewindow_rg => try subset_mod.createGrid(
+            allocator,
+            roi_mask,
+            conf.subset_step,
+            conf.subset_size,
+            conf.subset_size,
+            width,
+            height,
+            conf.partial_subset,
+        ),
+        else => unreachable,
+    };
+    defer ss_grid_l.deinit(allocator);
+
+    var ss_grid_l_0 = try ss_grid_l.clone(allocator);
+    defer ss_grid_l_0.deinit(allocator);
+
+    var out_results = try results_mod.DicResults.initWithStereo(
+        allocator,
+        num_def_img + 1,
+        ss_grid_l.num,
+        true,
+    );
+    errdefer out_results.deinit(allocator);
+    out_results.setCoordinates(&ss_grid_l_0);
+
+    var results_ref_l = try results_mod.ResultArrays.init(
+        allocator,
+        ss_grid_l.num,
+        num_params,
+    );
+    defer results_ref_l.deinit(allocator);
+    var results_def_l = try results_mod.ResultArrays.init(
+        allocator,
+        ss_grid_l.num,
+        num_params,
+    );
+    defer results_def_l.deinit(allocator);
+    var results_ref_r = try results_mod.ResultArrays.initWithStereo(
+        allocator,
+        ss_grid_l.num,
+        num_params,
+        true,
+    );
+    defer results_ref_r.deinit(allocator);
+    var results_def_r = try results_mod.ResultArrays.initWithStereo(
+        allocator,
+        ss_grid_l.num,
+        num_params,
+        true,
+    );
+    defer results_def_r.deinit(allocator);
+
+    const stereo_geom = stereo_mod.computeStereoGeometry(calib);
+
+    var interp_ref_l = try source_l.loadInterp(allocator, &exec, 0, conf);
+    defer interp_ref_l.deinit(allocator);
+
+    // Frame 0: stereo reconstruction of reference pair (cam0_ref, cam1_ref)
+    {
+        var interp_ref_r = try source_r.loadInterp(allocator, &exec, 0, conf);
+        defer interp_ref_r.deinit(allocator);
+
+        try scans.runSinglewindowRgStereo(
+            allocator,
+            &exec,
+            &interp_ref_l,
+            &interp_ref_r,
+            &ss_grid_l_0,
+            conf,
+            snapped_seeds,
+            &results_ref_l,
+            .{ .fundamental = stereo_geom.fundamental },
+            &results_ref_r,
+        );
+
+        try stereo_mod.pixelToWorld(
+            &exec,
+            &ss_grid_l_0,
+            calib,
+            stereo_geom,
+            &results_ref_l,
+            &results_ref_r,
+            &results_ref_r,
+            true,
+        );
+
+        @memset(results_ref_l.conv, true);
+        @memset(results_ref_l.valid_match, true);
+        @memset(results_ref_l.cost, 1.0);
+        out_results.storeStereoFrame(
+            0,
+            &results_ref_l,
+            &results_ref_r,
+            &ss_grid_l_0,
+            conf.save,
+        );
+    }
+
+    for (1..(num_def_img + 1)) |img_num| {
+        var interp_def_l = try source_l.loadInterp(allocator, &exec, img_num, conf);
+        defer interp_def_l.deinit(allocator);
+        var interp_def_r = try source_r.loadInterp(allocator, &exec, img_num, conf);
+        defer interp_def_r.deinit(allocator);
+
+        const do_update = shouldUpdateRef(
+            img_num,
+            &results_def_l,
+            conf.incremental_cond,
+            conf.incremental_val,
+        );
+
+        switch (conf.scan_method) {
+            .singlewindow_rg => {
+                if (do_update) {
+                    results_ref_l.copyFrom(results_def_l);
+                    results_ref_r.copyFrom(results_def_r);
+                    interp_ref_l.deinit(allocator);
+                    interp_ref_l = try source_l.loadInterp(
+                        allocator,
+                        &exec,
+                        img_num - 1,
+                        conf,
+                    );
+
+                    if (img_num > 1) {
+                        var active_count: usize = 0;
+                        for (0..ss_grid_l.num) |ii| {
+                            if (!results_ref_l.valid_match[ii]) {
+                                ss_grid_l.active_ss[ii] = false;
+                            }
+                            if (ss_grid_l.active_ss[ii]) {
+                                active_count += 1;
+                            }
+                        }
+                        ss_grid_l.active_total = active_count;
+                    }
+                    for (0..ss_grid_l.num) |ii| {
+                        if (ss_grid_l.active_ss[ii]) {
+                            ss_grid_l.coords[2 * ii] += results_ref_l.u[ii];
+                            ss_grid_l.coords[2 * ii + 1] += results_ref_l.v[ii];
+                        }
+                    }
+                }
+
+                results_def_l.reset();
+                results_def_r.reset();
+
+                try scans.runSinglewindowRg(
+                    allocator,
+                    &exec,
+                    &interp_ref_l,
+                    &interp_def_l,
+                    &ss_grid_l,
+                    conf,
+                    snapped_seeds,
+                    &results_ref_l,
+                    &results_def_l,
+                );
+                try scans.runSinglewindowRgStereo(
+                    allocator,
+                    &exec,
+                    &interp_ref_l,
+                    &interp_def_r,
+                    &ss_grid_l,
+                    conf,
+                    snapped_seeds,
+                    &results_ref_l,
+                    .{
+                        .fundamental = stereo_geom.fundamental,
+                        .temporal_u = results_def_l.u,
+                        .temporal_v = results_def_l.v,
+                    },
+                    &results_def_r,
+                );
+                try stereo_mod.pixelToWorld(
+                    &exec,
+                    &ss_grid_l_0,
+                    calib,
+                    stereo_geom,
+                    &results_def_l,
+                    &results_ref_r,
+                    &results_def_r,
+                    false,
+                );
+            },
+            .multiwindow_rg => {
+                if (do_update) {
+                    results_ref_l.copyFrom(results_def_l);
+                    results_ref_r.copyFrom(results_def_r);
+                    interp_ref_l.deinit(allocator);
+                    interp_ref_l = try source_l.loadInterp(
+                        allocator,
+                        &exec,
+                        img_num - 1,
+                        conf,
+                    );
+
+                    const roi_updated = try roi_update.propagateRoi(
+                        allocator,
+                        &results_def_l,
+                        conf,
+                        &ss_grid_l,
+                        width,
+                        height,
+                    );
+                    defer allocator.free(roi_updated);
+
+                    if (img_num > 1) {
+                        var active_count: usize = 0;
+                        for (0..ss_grid_l.num) |ii| {
+                            if (!results_ref_l.valid_match[ii]) {
+                                ss_grid_l.active_ss[ii] = false;
+                            }
+                            if (ss_grid_l.active_ss[ii]) {
+                                active_count += 1;
+                            }
+                        }
+                        ss_grid_l.active_total = active_count;
+                    }
+
+                    try pyramid.rebuildForNewReference(
+                        allocator,
+                        roi_updated,
+                        &ss_grid_l,
+                        results_ref_l.u,
+                        results_ref_l.v,
+                        conf,
+                        width,
+                        height,
+                    );
+                }
+
+                results_def_l.reset();
+                results_def_r.reset();
+
+                try scans.runMultiwindowRg(
+                    allocator,
+                    &exec,
+                    &interp_ref_l,
+                    &interp_def_l,
+                    &pyramid,
+                    conf,
+                    snapped_seeds,
+                    &results_ref_l,
+                    &results_def_l,
+                );
+                try scans.runSinglewindowRgStereo(
+                    allocator,
+                    &exec,
+                    &interp_ref_l,
+                    &interp_def_r,
+                    &pyramid.back().grid,
+                    conf,
+                    snapped_seeds,
+                    &results_ref_l,
+                    .{
+                        .fundamental = stereo_geom.fundamental,
+                        .temporal_u = results_def_l.u,
+                        .temporal_v = results_def_l.v,
+                    },
+                    &results_def_r,
+                );
+                try stereo_mod.pixelToWorld(
+                    &exec,
+                    &ss_grid_l_0,
+                    calib,
+                    stereo_geom,
+                    &results_def_l,
+                    &results_ref_r,
+                    &results_def_r,
+                    false,
+                );
+            },
+            else => unreachable,
+        }
+
+        out_results.storeStereoFrame(
+            img_num,
+            &results_def_l,
+            &results_def_r,
+            &ss_grid_l_0,
+            conf.save,
+        );
     }
 
     return out_results;

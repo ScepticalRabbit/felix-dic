@@ -22,11 +22,27 @@ pub const ResultArrays = struct {
     cost: []f64,
     conv: []bool,
     valid_match: []bool,
+    x_world: ?[]f64 = null,
+    y_world: ?[]f64 = null,
+    z_world: ?[]f64 = null,
+    u_world: ?[]f64 = null,
+    v_world: ?[]f64 = null,
+    w_world: ?[]f64 = null,
+    epi_dist_px: ?[]f64 = null,
 
     pub fn init(
         allocator: std.mem.Allocator,
         num_ss: usize,
         num_params: usize,
+    ) !ResultArrays {
+        return initWithStereo(allocator, num_ss, num_params, false);
+    }
+
+    pub fn initWithStereo(
+        allocator: std.mem.Allocator,
+        num_ss: usize,
+        num_params: usize,
+        stereo: bool,
     ) !ResultArrays {
         const niter = try allocator.alloc(i32, num_ss);
         errdefer allocator.free(niter);
@@ -47,6 +63,34 @@ pub const ResultArrays = struct {
         const valid_match = try allocator.alloc(bool, num_ss);
         errdefer allocator.free(valid_match);
 
+        var x_world: ?[]f64 = null;
+        var y_world: ?[]f64 = null;
+        var z_world: ?[]f64 = null;
+        var u_world: ?[]f64 = null;
+        var v_world: ?[]f64 = null;
+        var w_world: ?[]f64 = null;
+        var epi_dist_px: ?[]f64 = null;
+
+        errdefer {
+            if (x_world) |s| allocator.free(s);
+            if (y_world) |s| allocator.free(s);
+            if (z_world) |s| allocator.free(s);
+            if (u_world) |s| allocator.free(s);
+            if (v_world) |s| allocator.free(s);
+            if (w_world) |s| allocator.free(s);
+            if (epi_dist_px) |s| allocator.free(s);
+        }
+
+        if (stereo) {
+            x_world = try allocator.alloc(f64, num_ss);
+            y_world = try allocator.alloc(f64, num_ss);
+            z_world = try allocator.alloc(f64, num_ss);
+            u_world = try allocator.alloc(f64, num_ss);
+            v_world = try allocator.alloc(f64, num_ss);
+            w_world = try allocator.alloc(f64, num_ss);
+            epi_dist_px = try allocator.alloc(f64, num_ss);
+        }
+
         var self = ResultArrays{
             .num_ss = num_ss,
             .num_params = num_params,
@@ -59,6 +103,13 @@ pub const ResultArrays = struct {
             .cost = cost,
             .conv = conv,
             .valid_match = valid_match,
+            .x_world = x_world,
+            .y_world = y_world,
+            .z_world = z_world,
+            .u_world = u_world,
+            .v_world = v_world,
+            .w_world = w_world,
+            .epi_dist_px = epi_dist_px,
         };
         self.reset();
         return self;
@@ -74,6 +125,13 @@ pub const ResultArrays = struct {
         allocator.free(self.cost);
         allocator.free(self.conv);
         allocator.free(self.valid_match);
+        if (self.x_world) |s| allocator.free(s);
+        if (self.y_world) |s| allocator.free(s);
+        if (self.z_world) |s| allocator.free(s);
+        if (self.u_world) |s| allocator.free(s);
+        if (self.v_world) |s| allocator.free(s);
+        if (self.w_world) |s| allocator.free(s);
+        if (self.epi_dist_px) |s| allocator.free(s);
         self.num_ss = 0;
     }
 
@@ -87,9 +145,20 @@ pub const ResultArrays = struct {
         @memset(self.cost, 0.0);
         @memset(self.conv, false);
         @memset(self.valid_match, false);
+        const nan_val = std.math.nan(f64);
+        if (self.x_world) |s| @memset(s, nan_val);
+        if (self.y_world) |s| @memset(s, nan_val);
+        if (self.z_world) |s| @memset(s, nan_val);
+        if (self.u_world) |s| @memset(s, nan_val);
+        if (self.v_world) |s| @memset(s, nan_val);
+        if (self.w_world) |s| @memset(s, nan_val);
+        if (self.epi_dist_px) |s| @memset(s, nan_val);
     }
 
     pub fn copyFrom(self: *ResultArrays, src: ResultArrays) void {
+        if (self.u.ptr == src.u.ptr) {
+            return;
+        }
         @memcpy(self.niter, src.niter);
         @memcpy(self.u, src.u);
         @memcpy(self.v, src.v);
@@ -99,6 +168,15 @@ pub const ResultArrays = struct {
         @memcpy(self.cost, src.cost);
         @memcpy(self.conv, src.conv);
         @memcpy(self.valid_match, src.valid_match);
+        if (self.x_world != null and src.x_world != null) {
+            @memcpy(self.x_world.?, src.x_world.?);
+            @memcpy(self.y_world.?, src.y_world.?);
+            @memcpy(self.z_world.?, src.z_world.?);
+            @memcpy(self.u_world.?, src.u_world.?);
+            @memcpy(self.v_world.?, src.v_world.?);
+            @memcpy(self.w_world.?, src.w_world.?);
+            @memcpy(self.epi_dist_px.?, src.epi_dist_px.?);
+        }
     }
 
     pub fn setSubset(
@@ -238,6 +316,7 @@ pub const DicResults = struct {
     num_ss: usize,
     num_ss_x: usize,
     num_ss_y: usize,
+    stereo: bool,
     ss_x: []i32,
     ss_y: []i32,
     u: []f64,
@@ -248,11 +327,35 @@ pub const DicResults = struct {
     xtol: []f64,
     niter: []i32,
     converged: []u8,
+    disparity_u: ?[]f64 = null,
+    disparity_v: ?[]f64 = null,
+    disparity_mag: ?[]f64 = null,
+    x_mm: ?[]f64 = null,
+    y_mm: ?[]f64 = null,
+    z_mm: ?[]f64 = null,
+    u_mm: ?[]f64 = null,
+    v_mm: ?[]f64 = null,
+    w_mm: ?[]f64 = null,
+    stereo_converged: ?[]u8 = null,
+    stereo_cost: ?[]f64 = null,
+    stereo_ftol: ?[]f64 = null,
+    stereo_xtol: ?[]f64 = null,
+    stereo_niter: ?[]i32 = null,
+    epi_dist_px: ?[]f64 = null,
 
     pub fn init(
         allocator: std.mem.Allocator,
         num_frames: usize,
         num_ss: usize,
+    ) !DicResults {
+        return initWithStereo(allocator, num_frames, num_ss, false);
+    }
+
+    pub fn initWithStereo(
+        allocator: std.mem.Allocator,
+        num_frames: usize,
+        num_ss: usize,
+        stereo: bool,
     ) !DicResults {
         const total = num_frames * num_ss;
         const ss_x = try allocator.alloc(i32, num_ss);
@@ -276,11 +379,64 @@ pub const DicResults = struct {
         const converged = try allocator.alloc(u8, total);
         errdefer allocator.free(converged);
 
+        var disparity_u: ?[]f64 = null;
+        var disparity_v: ?[]f64 = null;
+        var disparity_mag: ?[]f64 = null;
+        var x_mm: ?[]f64 = null;
+        var y_mm: ?[]f64 = null;
+        var z_mm: ?[]f64 = null;
+        var u_mm: ?[]f64 = null;
+        var v_mm: ?[]f64 = null;
+        var w_mm: ?[]f64 = null;
+        var stereo_converged: ?[]u8 = null;
+        var stereo_cost: ?[]f64 = null;
+        var stereo_ftol: ?[]f64 = null;
+        var stereo_xtol: ?[]f64 = null;
+        var stereo_niter: ?[]i32 = null;
+        var epi_dist_px: ?[]f64 = null;
+
+        errdefer {
+            if (disparity_u) |s| allocator.free(s);
+            if (disparity_v) |s| allocator.free(s);
+            if (disparity_mag) |s| allocator.free(s);
+            if (x_mm) |s| allocator.free(s);
+            if (y_mm) |s| allocator.free(s);
+            if (z_mm) |s| allocator.free(s);
+            if (u_mm) |s| allocator.free(s);
+            if (v_mm) |s| allocator.free(s);
+            if (w_mm) |s| allocator.free(s);
+            if (stereo_converged) |s| allocator.free(s);
+            if (stereo_cost) |s| allocator.free(s);
+            if (stereo_ftol) |s| allocator.free(s);
+            if (stereo_xtol) |s| allocator.free(s);
+            if (stereo_niter) |s| allocator.free(s);
+            if (epi_dist_px) |s| allocator.free(s);
+        }
+
+        if (stereo) {
+            disparity_u = try allocator.alloc(f64, total);
+            disparity_v = try allocator.alloc(f64, total);
+            disparity_mag = try allocator.alloc(f64, total);
+            x_mm = try allocator.alloc(f64, total);
+            y_mm = try allocator.alloc(f64, total);
+            z_mm = try allocator.alloc(f64, total);
+            u_mm = try allocator.alloc(f64, total);
+            v_mm = try allocator.alloc(f64, total);
+            w_mm = try allocator.alloc(f64, total);
+            stereo_converged = try allocator.alloc(u8, total);
+            stereo_cost = try allocator.alloc(f64, total);
+            stereo_ftol = try allocator.alloc(f64, total);
+            stereo_xtol = try allocator.alloc(f64, total);
+            stereo_niter = try allocator.alloc(i32, total);
+            epi_dist_px = try allocator.alloc(f64, total);
+        }
+
         return DicResults{
             .num_frames = num_frames,
             .num_ss = num_ss,
             .num_ss_x = 0,
             .num_ss_y = 0,
+            .stereo = stereo,
             .ss_x = ss_x,
             .ss_y = ss_y,
             .u = u,
@@ -291,6 +447,21 @@ pub const DicResults = struct {
             .xtol = xtol,
             .niter = niter,
             .converged = converged,
+            .disparity_u = disparity_u,
+            .disparity_v = disparity_v,
+            .disparity_mag = disparity_mag,
+            .x_mm = x_mm,
+            .y_mm = y_mm,
+            .z_mm = z_mm,
+            .u_mm = u_mm,
+            .v_mm = v_mm,
+            .w_mm = w_mm,
+            .stereo_converged = stereo_converged,
+            .stereo_cost = stereo_cost,
+            .stereo_ftol = stereo_ftol,
+            .stereo_xtol = stereo_xtol,
+            .stereo_niter = stereo_niter,
+            .epi_dist_px = epi_dist_px,
         };
     }
 
@@ -305,8 +476,57 @@ pub const DicResults = struct {
         allocator.free(self.xtol);
         allocator.free(self.niter);
         allocator.free(self.converged);
+        if (self.disparity_u) |s| allocator.free(s);
+        if (self.disparity_v) |s| allocator.free(s);
+        if (self.disparity_mag) |s| allocator.free(s);
+        if (self.x_mm) |s| allocator.free(s);
+        if (self.y_mm) |s| allocator.free(s);
+        if (self.z_mm) |s| allocator.free(s);
+        if (self.u_mm) |s| allocator.free(s);
+        if (self.v_mm) |s| allocator.free(s);
+        if (self.w_mm) |s| allocator.free(s);
+        if (self.stereo_converged) |s| allocator.free(s);
+        if (self.stereo_cost) |s| allocator.free(s);
+        if (self.stereo_ftol) |s| allocator.free(s);
+        if (self.stereo_xtol) |s| allocator.free(s);
+        if (self.stereo_niter) |s| allocator.free(s);
+        if (self.epi_dist_px) |s| allocator.free(s);
         self.num_frames = 0;
         self.num_ss = 0;
+    }
+
+    pub fn storeStereoFrame(
+        self: *DicResults,
+        frame: usize,
+        temporal: *const ResultArrays,
+        stereo_res: *const ResultArrays,
+        grid: *const subset_mod.SubsetGrid,
+        saveconf: config.SaveConfig,
+    ) void {
+        self.storeFrame(frame, temporal, grid, saveconf);
+        const offset = frame * self.num_ss;
+        const nan_val = std.math.nan(f64);
+        for (0..self.num_ss) |ii| {
+            const temp_ok = saveconf.output_below_threshold or temporal.valid_match[ii];
+            const st_ok = saveconf.output_below_threshold or stereo_res.valid_match[ii];
+            const out_u = if (temp_ok) stereo_res.u[ii] else nan_val;
+            const out_v = if (temp_ok) stereo_res.v[ii] else nan_val;
+            self.disparity_u.?[offset + ii] = out_u;
+            self.disparity_v.?[offset + ii] = out_v;
+            self.disparity_mag.?[offset + ii] = @sqrt(out_u * out_u + out_v * out_v);
+            self.u_mm.?[offset + ii] = if (temp_ok) stereo_res.u_world.?[ii] else nan_val;
+            self.v_mm.?[offset + ii] = if (temp_ok) stereo_res.v_world.?[ii] else nan_val;
+            self.w_mm.?[offset + ii] = if (temp_ok) stereo_res.w_world.?[ii] else nan_val;
+            self.x_mm.?[offset + ii] = if (st_ok) stereo_res.x_world.?[ii] else nan_val;
+            self.y_mm.?[offset + ii] = if (st_ok) stereo_res.y_world.?[ii] else nan_val;
+            self.z_mm.?[offset + ii] = if (st_ok) stereo_res.z_world.?[ii] else nan_val;
+            self.stereo_converged.?[offset + ii] = if (stereo_res.conv[ii]) 1 else 0;
+            self.stereo_cost.?[offset + ii] = if (st_ok) stereo_res.cost[ii] else nan_val;
+            self.stereo_ftol.?[offset + ii] = if (st_ok) stereo_res.ftol[ii] else nan_val;
+            self.stereo_xtol.?[offset + ii] = if (st_ok) stereo_res.xtol[ii] else nan_val;
+            self.stereo_niter.?[offset + ii] = stereo_res.niter[ii];
+            self.epi_dist_px.?[offset + ii] = stereo_res.epi_dist_px.?[ii];
+        }
     }
 
     pub fn setCoordinates(self: *DicResults, grid: *const subset_mod.SubsetGrid) void {

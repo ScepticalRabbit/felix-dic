@@ -67,6 +67,16 @@ pub fn build(b: *std.Build) void {
             .description = "Run pyvale 2D DIC parity test suite",
             .source_path = "src/test_parity.zig",
         },
+        .{
+            .step_name = "test-strain",
+            .description = "Run pyvale 2D/3D strain parity test suite",
+            .source_path = "src/test_strain_parity.zig",
+        },
+        .{
+            .step_name = "test-stereo",
+            .description = "Run pyvale 3D stereo DIC parity test suite",
+            .source_path = "src/test_stereo_parity.zig",
+        },
     };
 
     const all_tests_step = b.step("test", "Run unit tests");
@@ -98,6 +108,12 @@ pub fn build(b: *std.Build) void {
             .source_path = "src/ex02_plate_with_hole.zig",
         },
         .{
+            .step_name = "ex03",
+            .exe_name = "ex03_plate_with_hole_strain",
+            .description = "Run ex03 2D plate with a hole strain example",
+            .source_path = "src/ex03_plate_with_hole_strain.zig",
+        },
+        .{
             .step_name = "ex04",
             .exe_name = "ex04_dic_challenge",
             .description = "Run ex04 2D DIC Challenge 2.0 example",
@@ -108,6 +124,18 @@ pub fn build(b: *std.Build) void {
             .exe_name = "ex06_incremental",
             .description = "Run ex06 2D incremental DIC example",
             .source_path = "src/ex06_incremental.zig",
+        },
+        .{
+            .step_name = "ex09",
+            .exe_name = "ex09_stereo_platehole",
+            .description = "Run ex09 3D stereo plate with a hole example",
+            .source_path = "src/ex09_stereo_platehole.zig",
+        },
+        .{
+            .step_name = "ex10",
+            .exe_name = "ex10_dic_chal",
+            .description = "Run ex10 3D stereo DIC Challenge 1.0 example",
+            .source_path = "src/ex10_dic_chal.zig",
         },
         .{
             .step_name = "ex11",
@@ -126,6 +154,18 @@ pub fn build(b: *std.Build) void {
             .exe_name = "bench_ex02_plate_with_hole",
             .description = "Run ex02 plate with a hole performance benchmark",
             .source_path = "src/bench_ex02_plate_with_hole.zig",
+        },
+        .{
+            .step_name = "bench-strain",
+            .exe_name = "bench_strain_2d",
+            .description = "Run 2D strain performance benchmark",
+            .source_path = "src/bench_strain_2d.zig",
+        },
+        .{
+            .step_name = "bench-stereo",
+            .exe_name = "bench_stereo_3d",
+            .description = "Run 3D stereo DIC performance benchmark",
+            .source_path = "src/bench_stereo_3d.zig",
         },
     };
 

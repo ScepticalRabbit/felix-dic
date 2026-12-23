@@ -72,3 +72,55 @@ None of the changes below alter the numerical contract, tolerances, or public Py
 
 7. **Avoid per-chunk `FFTImpl` construction and enable compiler flags**
    - Ensure `pyvale`'s C++ extension is compiled with `-O3 -march=native` (or appropriate target ISA) and LTO (`-flto`) where packaging permits, and fuse `eval_dx` + `eval_dy` in `OptimizerICGN::calculate_reference_gradients` into a single `eval_and_derivs` call (cutting reference-gradient B-spline lookups in half).
+
+---
+
+## Phase A: 2D/3D Strain Engine (`Q4`/`Q9` Smoothing & Finite Strain)
+
+- **Lagomath commit**: `f09fd16aa3ec21ec66ece4da71719db673afede7`
+- **Workload**: `150×150` grid × 10 frames (225,000 strain windows), `window_size=5`, `partial_window=1.0`, median of 5 runs after 1 warmup.
+
+| Case | Threads | `pyvale` C++ (ms) | `felix` Zig (ms) | Speedup |
+| :--- | ---: | ---: | ---: | ---: |
+| `Q4` `ALMANSI` | 1 | 291.64 | 151.67 | **1.92x** |
+| `Q4` `ALMANSI` | 4 | 86.08 | 43.01 | **2.00x** |
+| `Q4` `ALMANSI` | 8 | 52.12 | 31.31 | **1.66x** |
+| `Q9` `HENCKY` | 1 | 635.26 | 343.36 | **1.85x** |
+| `Q9` `HENCKY` | 4 | 171.76 | 107.71 | **1.59x** |
+| `Q9` `HENCKY` | 8 | 95.14 | 63.50 | **1.50x** |
+
+### Why Felix Strain Is 1.5x–2.0x Faster
+
+1. **Zero per-window heap allocations**:
+   - In `pyvale` C++ (`strain.cpp:195`), every single window iteration constructs a fresh `Window(sw_size)` (8 `std::vector<double>` heap allocations) and calls `smooth::fit_displacements`, which allocates dynamic `Eigen::MatrixXd design(m, q)`, `displacement(m, 3)`, `scales(q)`, `ColPivHouseholderQR<MatrixXd>`, and `coefficients` on the heap — over 12 heap alloc/free pairs per window × 225,000 windows (~2.7M allocator round-trips).
+   - In Felix, each worker allocates one `WorkerScratch` once before the frame loop and reuses it across all windows, calling `lagomath.linsolve.solveLeastSquaresColPivQR` in-place with zero heap allocations inside the window loop.
+2. **Compile-time `Q4`/`Q9` & `StrainForm` specialization**:
+   - `pyvale` dispatches `form` via `std::string` comparisons (`if (form == "GREEN") ...`) and `q` via runtime branches inside every window.
+   - Felix specializes `solveFrameTyped(comptime N, comptime FORM, comptime USE_3D, ...)` so `N ∈ {4, 9}`, the QR panel width, and the strain formulation are known at compile time.
+3. **Fast small-matrix Lagomath kernels**:
+   - `lagomath`'s fused-panel `solveLeastSquaresColPivQR` (`N <= 10, K <= 4`), closed-form `Mat33Ops.invChecked`, closed-form `2×2` `eigenValuesSymStack`, and scaled cyclic-Jacobi `3×3` `eigenSymStack` execute entirely in registers/stack.
+
+### How `pyvale` C++ Strain Could Be Improved
+
+1. **Hoist `Window` and QR workspace out of the `#pragma omp for` loop**: allocate one `Window` and fixed-column `Eigen::Matrix<double, Eigen::Dynamic, Q>` / `Matrix<double, Eigen::Dynamic, 3>` per OpenMP thread inside `#pragma omp parallel` before `#pragma omp for`.
+2. **Template `fit_displacements` and `engine_impl` on `Q` (`4`/`9`) and `EStrainForm` enum**: replace `std::string` comparisons and dynamic `Eigen::MatrixXd` with `Eigen::Matrix<double, Q, 3>` and `Eigen::ColPivHouseholderQR<Eigen::Matrix<double, Eigen::Dynamic, Q>>`.
+3. **Use closed-form `2×2` principal eigenvalues**: for `in_plane_strain` (`2×2` symmetric), compute `0.5 * ((a + d) ± hypot(a - d, 2*b))` directly instead of invoking `SelfAdjointEigenSolver<Matrix2d>` per window.
+
+---
+
+## 4. Phase B — 3D Stereo DIC Engine Benchmarks
+
+Measured on `ex09_stereo_platehole` (11 deformed stereo pairs + 1 reference pair, `1040×1540`, `subset_size=31`, `subset_step=10`, `13,343` subsets, `MULTIWINDOW_RG`, `ZNSSD`, `AFFINE`, `ICGN`, `ReleaseFast` vs `pyvale` C++, median of 3 runs):
+
+| Threads | Felix (ms) | pyvale C++ (ms) | Speedup | Felix Scaling |
+|---:|---:|---:|---:|---:|
+| 1 | 42,190.67 | 53,871.06 | **1.28×** | 1.00× |
+| 4 | 11,126.39 | 14,379.19 | **1.29×** | 3.79× |
+| 8 | 5,924.07 | 7,727.50 | **1.30×** | 7.12× |
+
+### Why Stereo DIC is ~1.28×–1.30× Faster
+
+1. **Inherits all 2D DIC hot-loop gains across both cameras**: each stereo frame runs both temporal (cam0 ref → cam0 def) and stereo (cam0 ref → cam1 def) `ICGN` + `Bspline` + `MULTIWINDOW_RG` passes, where Felix's zero-allocation worker scratch, stack-based Lagomath Cholesky/LU, and `ParaChunkExecutor` dominate runtime.
+2. **Stack-allocated 4×4 DLT triangulation (`pixelToWorld`)**: `stereo.zig` triangulates each subset via `lagomath.linsolve.smallestRightSingularVecStack(4, 4, f64, ...)` on stack-resident `Mat(4, 4, f64)` with static chunked parallelism across `ParaChunkExecutor`, avoiding Eigen `JacobiSVD` heap temporaries per subset.
+3. **Reusable `FftWorkspace` for rectified epipolar seed correlation**: `getRigidTranslationFromRectifiedFft` uses Lagomath LU peak fitting and avoids per-call `std::vector` churn in the epipolar search strip.
+
