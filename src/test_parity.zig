@@ -151,13 +151,14 @@ test "test_2d_ssd_rigid" {
     defer allocator.free(paths);
 
     for (OPTIMIZERS) |opt_kind| {
-        var res = try felix.calculate2dFiles(allocator, io, paths, roi.mask, .{
+        var res = try felix.correlate2dFiles(allocator, io, paths, roi.mask, .{
             .subset_size = 31,
             .subset_step = 15,
             .max_disp = 60,
             .corr_crit = .ssd,
             .shape_func = .affine,
-            .scan_method = .multiwindow_rg,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .reliability,
             .image_filter_kernel = 1,
             .optimizer = opt_kind,
             .num_threads = 1,
@@ -219,13 +220,14 @@ test "test_2d_nssd_scaled_and_znssd_scaled_offset_rigid" {
     const gt = [_]f64{0.8};
 
     for (OPTIMIZERS) |opt_kind| {
-        var res_nssd = try felix.calculate2dImages(allocator, io, &imgs_nssd, roi.mask, .{
+        var res_nssd = try felix.correlate2dImages(allocator, io, &imgs_nssd, roi.mask, .{
             .subset_size = 31,
             .subset_step = 15,
             .max_disp = 60,
             .corr_crit = .nssd,
             .shape_func = .affine,
-            .scan_method = .multiwindow_rg,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .reliability,
             .image_filter_kernel = 1,
             .optimizer = opt_kind,
             .num_threads = 1,
@@ -234,13 +236,14 @@ test "test_2d_nssd_scaled_and_znssd_scaled_offset_rigid" {
         defer res_nssd.deinit(allocator);
         try validateRigid(&res_nssd, &gt, 0.01);
 
-        var res_znssd = try felix.calculate2dImages(allocator, io, &imgs_znssd, roi.mask, .{
+        var res_znssd = try felix.correlate2dImages(allocator, io, &imgs_znssd, roi.mask, .{
             .subset_size = 31,
             .subset_step = 15,
             .max_disp = 60,
             .corr_crit = .znssd,
             .shape_func = .affine,
-            .scan_method = .multiwindow_rg,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .reliability,
             .image_filter_kernel = 1,
             .optimizer = opt_kind,
             .num_threads = 1,
@@ -269,28 +272,60 @@ test "test_2d_raster_and_rg_variants" {
     defer allocator.free(paths);
 
     const Case = struct {
-        method: felix.ScanMethod,
+        seed_strategy: felix.SeedStrategy,
+        corr_strategy: felix.CorrStrategy,
         crit: felix.CorrCrit,
         shape: felix.ShapeFunc,
     };
     const cases = [_]Case{
-        .{ .method = .raster, .crit = .znssd, .shape = .affine },
-        .{ .method = .raster, .crit = .znssd, .shape = .rigid },
-        .{ .method = .raster, .crit = .nssd, .shape = .affine },
-        .{ .method = .multiwindow_rg, .crit = .znssd, .shape = .affine },
-        .{ .method = .multiwindow_rg, .crit = .znssd, .shape = .quad },
-        .{ .method = .singlewindow_rg, .crit = .znssd, .shape = .affine },
+        .{
+            .seed_strategy = .fft_single_win,
+            .corr_strategy = .raster,
+            .crit = .znssd,
+            .shape = .affine,
+        },
+        .{
+            .seed_strategy = .fft_single_win,
+            .corr_strategy = .raster,
+            .crit = .znssd,
+            .shape = .rigid,
+        },
+        .{
+            .seed_strategy = .fft_single_win,
+            .corr_strategy = .raster,
+            .crit = .nssd,
+            .shape = .affine,
+        },
+        .{
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .reliability,
+            .crit = .znssd,
+            .shape = .affine,
+        },
+        .{
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .reliability,
+            .crit = .znssd,
+            .shape = .quad,
+        },
+        .{
+            .seed_strategy = .fft_single_win,
+            .corr_strategy = .reliability,
+            .crit = .znssd,
+            .shape = .affine,
+        },
     };
 
     for (cases) |tc| {
         for (OPTIMIZERS) |opt_kind| {
-            var res = try felix.calculate2dFiles(allocator, io, paths, roi.mask, .{
+            var res = try felix.correlate2dFiles(allocator, io, paths, roi.mask, .{
                 .subset_size = 31,
                 .subset_step = 15,
                 .max_disp = 60,
                 .corr_crit = tc.crit,
                 .shape_func = tc.shape,
-                .scan_method = tc.method,
+                .seed_strategy = tc.seed_strategy,
+                .corr_strategy = tc.corr_strategy,
                 .image_filter_kernel = 1,
                 .optimizer = opt_kind,
                 .num_threads = 1,
@@ -326,13 +361,14 @@ test "test_2d_large_displacements_fft_methods" {
 
     // MULTIWINDOW (FFT-only, even subset_size=32)
     {
-        var res = try felix.calculate2dFiles(allocator, io, &paths, roi.mask, .{
+        var res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, .{
             .subset_size = 32,
             .subset_step = 16,
             .max_disp = 100,
             .corr_crit = .znssd,
             .shape_func = .rigid,
-            .scan_method = .multiwindow,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .raster,
             .image_filter_kernel = 1,
             .num_threads = 1,
             .seeds = &SEED,
@@ -342,16 +378,17 @@ test "test_2d_large_displacements_fft_methods" {
     }
 
     // MULTIWINDOW_RG & SINGLEWINDOW_RG
-    const rg_methods = [_]felix.ScanMethod{ .multiwindow_rg, .singlewindow_rg };
-    for (rg_methods) |method| {
+    const rg_seeds = [_]felix.SeedStrategy{ .fft_multi_win, .fft_single_win };
+    for (rg_seeds) |seed_strat| {
         for (OPTIMIZERS) |opt_kind| {
-            var res = try felix.calculate2dFiles(allocator, io, &paths, roi.mask, .{
+            var res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, .{
                 .subset_size = 31,
                 .subset_step = 15,
                 .max_disp = 100,
                 .corr_crit = .znssd,
                 .shape_func = .rigid,
-                .scan_method = method,
+                .seed_strategy = seed_strat,
+                .corr_strategy = .reliability,
                 .image_filter_kernel = 1,
                 .optimizer = opt_kind,
                 .num_threads = 1,
@@ -381,13 +418,14 @@ test "test_2d_hydro_rg_znssd_affine_and_quad" {
     defer allocator.free(paths);
 
     for (OPTIMIZERS) |opt_kind| {
-        var res_aff = try felix.calculate2dFiles(allocator, io, paths, roi.mask, .{
+        var res_aff = try felix.correlate2dFiles(allocator, io, paths, roi.mask, .{
             .subset_size = 21,
             .subset_step = 10,
             .max_disp = 2,
             .corr_crit = .znssd,
             .shape_func = .affine,
-            .scan_method = .multiwindow_rg,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .reliability,
             .image_filter_kernel = 1,
             .optimizer = opt_kind,
             .num_threads = 1,
@@ -396,13 +434,14 @@ test "test_2d_hydro_rg_znssd_affine_and_quad" {
         defer res_aff.deinit(allocator);
         try validateHydro(&res_aff, &U_GT, 0.005);
 
-        var res_quad = try felix.calculate2dFiles(allocator, io, paths, roi.mask, .{
+        var res_quad = try felix.correlate2dFiles(allocator, io, paths, roi.mask, .{
             .subset_size = 21,
             .subset_step = 10,
             .max_disp = 2,
             .corr_crit = .znssd,
             .shape_func = .quad,
-            .scan_method = .multiwindow_rg,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .reliability,
             .image_filter_kernel = 1,
             .optimizer = opt_kind,
             .num_threads = 1,
@@ -429,7 +468,7 @@ test "test_f32_and_f64_support_with_filter_and_fft" {
     const imgs_f32 = [_]felix.Image{ ref_f32, def_f32 };
 
     for (OPTIMIZERS) |opt_kind| {
-        var res = try felix.calculate2dImages(allocator, io, &imgs_f32, roi.mask, .{
+        var res = try felix.correlate2dImages(allocator, io, &imgs_f32, roi.mask, .{
             .subset_size = 31,
             .subset_step = 15,
             .max_disp = 10,
@@ -452,12 +491,13 @@ test "test_f32_and_f64_support_with_filter_and_fft" {
     const routines = [_]felix.InterpRoutine{ .bspline, .hermite };
     for (routines) |routine| {
         for (OPTIMIZERS) |opt_kind| {
-            var res = try felix.calculate2dImages(allocator, io, &imgs_f64, roi.mask, .{
+            var res = try felix.correlate2dImages(allocator, io, &imgs_f64, roi.mask, .{
                 .subset_size = 31,
                 .subset_step = 15,
                 .max_disp = 10,
                 .interp_routine = routine,
-                .scan_method = .raster,
+                .seed_strategy = .fft_single_win,
+                .corr_strategy = .raster,
                 .image_filter_kernel = 5,
                 .optimizer = opt_kind,
                 .num_threads = 1,
@@ -471,11 +511,12 @@ test "test_f32_and_f64_support_with_filter_and_fft" {
     const fft_precs = [_]felix.FftPrecision{ .f32, .f64 };
     for (fft_precs) |fft_prec| {
         for (OPTIMIZERS) |opt_kind| {
-            var res = try felix.calculate2dImages(allocator, io, &imgs_f64, roi.mask, .{
+            var res = try felix.correlate2dImages(allocator, io, &imgs_f64, roi.mask, .{
                 .subset_size = 31,
                 .subset_step = 15,
                 .max_disp = 10,
-                .scan_method = .multiwindow_rg,
+                .seed_strategy = .fft_multi_win,
+                .corr_strategy = .reliability,
                 .fft_precision = fft_prec,
                 .image_filter_kernel = 1,
                 .optimizer = opt_kind,

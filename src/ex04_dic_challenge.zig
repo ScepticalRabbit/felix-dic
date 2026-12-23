@@ -54,7 +54,8 @@ pub fn main(init: std.process.Init) !void {
         .max_disp = meta.max_displacement,
         .corr_crit = .znssd,
         .shape_func = .affine,
-        .scan_method = .multiwindow_rg,
+        .seed_strategy = .fft_multi_win,
+        .corr_strategy = .reliability,
         .seeds = &seeds,
         .save = .{
             .output_results = true,
@@ -64,7 +65,7 @@ pub fn main(init: std.process.Init) !void {
         },
     };
 
-    var res = try felix.calculate2dFiles(allocator, io, &paths, roi.mask, conf);
+    var res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, conf);
     defer res.deinit(allocator);
 
     var valid_count: usize = 0;

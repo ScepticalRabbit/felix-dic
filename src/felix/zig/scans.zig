@@ -75,6 +75,28 @@ pub fn runRaster(
             ) catch return;
             defer opt.deinit(ctx.allocator);
 
+            const win_x: usize = @intCast(@max(2 * ctx.conf.max_disp, ctx.ss_grid.size_x));
+            const win_y: usize = @intCast(@max(2 * ctx.conf.max_disp, ctx.ss_grid.size_y));
+            var fft_f32: ?fourier_mod.FftWorkspace(f32) = null;
+            defer if (fft_f32) |*ws| ws.deinit(ctx.allocator);
+            var fft_f64: ?fourier_mod.FftWorkspace(f64) = null;
+            defer if (fft_f64) |*ws| ws.deinit(ctx.allocator);
+            if (ctx.conf.max_disp > 0) {
+                if (ctx.conf.fft_precision == .f32) {
+                    fft_f32 = fourier_mod.FftWorkspace(f32).init(
+                        ctx.allocator,
+                        win_x,
+                        win_y,
+                    ) catch return;
+                } else {
+                    fft_f64 = fourier_mod.FftWorkspace(f64).init(
+                        ctx.allocator,
+                        win_x,
+                        win_y,
+                    ) catch return;
+                }
+            }
+
             for (start_idx..end_idx) |ss| {
                 const cx = ctx.ss_grid.coords[2 * ss];
                 const cy = ctx.ss_grid.coords[2 * ss + 1];
@@ -84,6 +106,31 @@ pub fn runRaster(
 
                 var res = optimizer_mod.OptResult{};
                 if (ss_ref.sum != 0.0) {
+                    if (fft_f32) |*ws| {
+                        const peak = ws.singleWindowFftccPeakCentre(
+                            cx,
+                            cy,
+                            0.0,
+                            0.0,
+                            size_x,
+                            size_y,
+                            ctx.interp_ref,
+                            ctx.interp_def,
+                        );
+                        opt.setRigidDisplacement(peak.peak_x, peak.peak_y);
+                    } else if (fft_f64) |*ws| {
+                        const peak = ws.singleWindowFftccPeakCentre(
+                            cx,
+                            cy,
+                            0.0,
+                            0.0,
+                            size_x,
+                            size_y,
+                            ctx.interp_ref,
+                            ctx.interp_def,
+                        );
+                        opt.setRigidDisplacement(peak.peak_x, peak.peak_y);
+                    }
                     res = opt.solve(
                         cx,
                         cy,

@@ -319,3 +319,8 @@ __marimo__/
 .streamlit/secrets.toml
 
 
+
+# dicstress generated FE meshes, Exodus files, and rendered images
+dicstress/out/
+dicstress/*.msh
+dicstress/*.e

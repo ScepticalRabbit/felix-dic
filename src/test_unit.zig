@@ -135,12 +135,13 @@ test "ICGN and FALM subpixel recovery on manufactured speckle" {
             .optimizer = opt_kind,
             .shape_func = .affine,
             .corr_crit = .znssd,
-            .scan_method = .multiwindow_rg,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .reliability,
             .image_filter_kernel = 1,
             .num_threads = 1,
             .seeds = &seeds,
         };
-        var res = try felix.calculate2dImages(allocator, io, &imgs, roi_mask.mask, conf);
+        var res = try felix.correlate2dImages(allocator, io, &imgs, roi_mask.mask, conf);
         defer res.deinit(allocator);
 
         try std.testing.expect(res.num_ss > 0);

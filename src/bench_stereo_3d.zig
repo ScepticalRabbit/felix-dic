@@ -122,7 +122,8 @@ pub fn main(init: std.process.Init) !void {
         .max_disp = meta.max_displacement,
         .corr_crit = .znssd,
         .shape_func = .affine,
-        .scan_method = .multiwindow_rg,
+        .seed_strategy = .fft_multi_win,
+        .corr_strategy = .reliability,
         .optimizer = opt_kind,
         .seeds = &seeds,
         .num_threads = threads,
@@ -135,7 +136,7 @@ pub fn main(init: std.process.Init) !void {
 
     for (0..runs) |rr| {
         const t0 = std.Io.Clock.awake.now(io);
-        var res = try felix.calculate3dImages(
+        var res = try felix.correlate3dImages(
             allocator,
             io,
             imgs0,

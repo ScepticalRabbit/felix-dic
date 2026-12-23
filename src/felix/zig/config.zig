@@ -37,15 +37,14 @@ pub const InterpRoutine = enum {
     hermite,
 };
 
-pub const ScanMethod = enum {
-    multiwindow_rg,
-    singlewindow_rg,
-    multiwindow,
-    raster,
+pub const SeedStrategy = enum {
+    fft_single_win,
+    fft_multi_win,
+};
 
-    pub fn isReliabilityGuided(self: ScanMethod) bool {
-        return self == .multiwindow_rg or self == .singlewindow_rg;
-    }
+pub const CorrStrategy = enum {
+    raster,
+    reliability,
 };
 
 pub const IncrementalCond = enum {
@@ -120,7 +119,8 @@ pub const Config = struct {
     max_disp: i32 = 64,
     epi_search_distance: i32 = 100,
     epi_distance_threshold: i32 = 2,
-    scan_method: ScanMethod = .multiwindow_rg,
+    seed_strategy: SeedStrategy = .fft_multi_win,
+    corr_strategy: CorrStrategy = .reliability,
     incremental_cond: IncrementalCond = .off,
     incremental_val: f64 = 1.0,
     fft_precision: FftPrecision = .f32,
@@ -185,13 +185,17 @@ pub fn validateConfig(
     if (conf.subset_size <= 0) {
         return error.InvalidSubsetSize;
     }
-    if (@mod(conf.subset_size, 2) == 0 and conf.scan_method != .multiwindow) {
+    const is_multiwin_raster = conf.seed_strategy == .fft_multi_win and
+        conf.corr_strategy == .raster;
+    if (@mod(conf.subset_size, 2) == 0 and !is_multiwin_raster) {
         return error.InvalidSubsetSize;
     }
     if (conf.subset_step <= 0 or conf.subset_step > conf.subset_size) {
         return error.InvalidSubsetStep;
     }
-    if (conf.scan_method == .raster and conf.incremental_cond != .off) {
+    const is_plain_raster = conf.seed_strategy == .fft_single_win and
+        conf.corr_strategy == .raster;
+    if (is_plain_raster and conf.incremental_cond != .off) {
         return error.UnsupportedIncrementalMethod;
     }
     if (conf.incremental_cond != .off) {
@@ -329,7 +333,7 @@ pub fn snapSeedsToGrid(
     width: usize,
     height: usize,
 ) ConfigError![]SeedPoint {
-    if (!conf.scan_method.isReliabilityGuided()) {
+    if (conf.corr_strategy != .reliability) {
         const out = try allocator.alloc(SeedPoint, 1);
         out[0] = .{ .x = 0, .y = 0 };
         return out;

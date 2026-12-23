@@ -61,7 +61,7 @@ pub fn main(init: std.process.Init) !void {
     const seeds = [_]felix.SeedPoint{.{ .x = meta.seed[0], .y = meta.seed[1] }};
 
     const t0 = std.Io.Clock.awake.now(io);
-    var dic_res = try felix.calculate3dFiles(
+    var dic_res = try felix.correlate3dFiles(
         allocator,
         io,
         paths0,
@@ -74,7 +74,8 @@ pub fn main(init: std.process.Init) !void {
             .max_disp = meta.max_displacement,
             .corr_crit = .znssd,
             .shape_func = .affine,
-            .scan_method = .multiwindow_rg,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .reliability,
             .optimizer = .icgn,
             .seeds = &seeds,
             .num_threads = 4,

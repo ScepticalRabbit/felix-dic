@@ -19,6 +19,129 @@ const scans = @import("scans.zig");
 const stereo_mod = @import("stereo.zig");
 const subset_mod = @import("subset.zig");
 
+pub fn correlate2dImages(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    images: []const image_mod.Image,
+    roi_mask: []const bool,
+    conf: config.Config,
+) !results_mod.DicResults {
+    if (images.len < 2) {
+        return error.ImageDimensionMismatch;
+    }
+    const width = images[0].width;
+    const height = images[0].height;
+    for (images[1..]) |img| {
+        if (img.width != width or img.height != height) {
+            return error.ImageDimensionMismatch;
+        }
+    }
+    return correlate2dCore(
+        allocator,
+        io,
+        .{ .in_memory = images },
+        width,
+        height,
+        roi_mask,
+        conf,
+    );
+}
+
+pub fn correlate2dFiles(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    paths: []const []const u8,
+    roi_mask: []const bool,
+    conf: config.Config,
+) !results_mod.DicResults {
+    if (paths.len < 2) {
+        return error.ImageDimensionMismatch;
+    }
+    var ref_img = try image_mod.readTiff(allocator, paths[0]);
+    const width = ref_img.width;
+    const height = ref_img.height;
+    ref_img.deinit(allocator);
+    return correlate2dCore(
+        allocator,
+        io,
+        .{ .file_paths = paths },
+        width,
+        height,
+        roi_mask,
+        conf,
+    );
+}
+
+/// Runs 3D stereo DIC on in-memory images.
+/// `images_cam0` and `images_cam1` each contain `[ref, def_0, def_1, ...]`.
+pub fn correlate3dImages(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    images_cam0: []const image_mod.Image,
+    images_cam1: []const image_mod.Image,
+    roi_mask: []const bool,
+    calib: calib_mod.Calib,
+    conf: config.Config,
+) !results_mod.DicResults {
+    if (images_cam0.len < 2 or images_cam0.len != images_cam1.len) {
+        return error.ImageDimensionMismatch;
+    }
+    const width = images_cam0[0].width;
+    const height = images_cam0[0].height;
+    for (images_cam0) |img| {
+        if (img.width != width or img.height != height) {
+            return error.ImageDimensionMismatch;
+        }
+    }
+    for (images_cam1) |img| {
+        if (img.width != width or img.height != height) {
+            return error.ImageDimensionMismatch;
+        }
+    }
+    return correlate3dCore(
+        allocator,
+        io,
+        .{ .in_memory = images_cam0 },
+        .{ .in_memory = images_cam1 },
+        width,
+        height,
+        roi_mask,
+        calib,
+        conf,
+    );
+}
+
+/// Runs 3D stereo DIC on TIFF image paths.
+/// `paths_cam0` and `paths_cam1` each contain `[ref, def_0, def_1, ...]`.
+pub fn correlate3dFiles(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    paths_cam0: []const []const u8,
+    paths_cam1: []const []const u8,
+    roi_mask: []const bool,
+    calib: calib_mod.Calib,
+    conf: config.Config,
+) !results_mod.DicResults {
+    if (paths_cam0.len < 2 or paths_cam0.len != paths_cam1.len) {
+        return error.ImageDimensionMismatch;
+    }
+    var ref_img = try image_mod.readTiff(allocator, paths_cam0[0]);
+    const width = ref_img.width;
+    const height = ref_img.height;
+    ref_img.deinit(allocator);
+    return correlate3dCore(
+        allocator,
+        io,
+        .{ .file_paths = paths_cam0 },
+        .{ .file_paths = paths_cam1 },
+        width,
+        height,
+        roi_mask,
+        calib,
+        conf,
+    );
+}
+
 pub fn shouldUpdateRef(
     img_num_def: usize,
     results: *const results_mod.ResultArrays,
@@ -153,60 +276,7 @@ pub const ImageSource = union(enum) {
     }
 };
 
-pub fn calculate2dImages(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    images: []const image_mod.Image,
-    roi_mask: []const bool,
-    conf: config.Config,
-) !results_mod.DicResults {
-    if (images.len < 2) {
-        return error.ImageDimensionMismatch;
-    }
-    const width = images[0].width;
-    const height = images[0].height;
-    for (images[1..]) |img| {
-        if (img.width != width or img.height != height) {
-            return error.ImageDimensionMismatch;
-        }
-    }
-    return calculate2dCore(
-        allocator,
-        io,
-        .{ .in_memory = images },
-        width,
-        height,
-        roi_mask,
-        conf,
-    );
-}
-
-pub fn calculate2dFiles(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    paths: []const []const u8,
-    roi_mask: []const bool,
-    conf: config.Config,
-) !results_mod.DicResults {
-    if (paths.len < 2) {
-        return error.ImageDimensionMismatch;
-    }
-    var ref_img = try image_mod.readTiff(allocator, paths[0]);
-    const width = ref_img.width;
-    const height = ref_img.height;
-    ref_img.deinit(allocator);
-    return calculate2dCore(
-        allocator,
-        io,
-        .{ .file_paths = paths },
-        width,
-        height,
-        roi_mask,
-        conf,
-    );
-}
-
-fn calculate2dCore(
+fn correlate2dCore(
     allocator: std.mem.Allocator,
     io: std.Io,
     source: ImageSource,
@@ -234,12 +304,12 @@ fn calculate2dCore(
     var pyramid = multiwindow_mod.MultiwindowPyramid.init(mwconf);
     defer pyramid.deinit(allocator);
 
-    var ss_grid_l: subset_mod.SubsetGrid = switch (conf.scan_method) {
-        .multiwindow_rg, .multiwindow => blk: {
+    var ss_grid_l: subset_mod.SubsetGrid = switch (conf.seed_strategy) {
+        .fft_multi_win => blk: {
             try pyramid.build(allocator, roi_mask, conf, width, height);
             break :blk try pyramid.back().grid.clone(allocator);
         },
-        .singlewindow_rg, .raster => try subset_mod.createGrid(
+        .fft_single_win => try subset_mod.createGrid(
             allocator,
             roi_mask,
             conf.subset_step,
@@ -279,181 +349,178 @@ fn calculate2dCore(
         var interp_def_l = try source.loadInterp(allocator, &exec, img_num, conf);
         defer interp_def_l.deinit(allocator);
 
-        switch (conf.scan_method) {
-            .raster => {
-                results_def_l.reset();
-                try scans.runRaster(
+        if (conf.corr_strategy == .raster and conf.seed_strategy == .fft_single_win) {
+            results_def_l.reset();
+            try scans.runRaster(
+                allocator,
+                &exec,
+                &interp_ref_l,
+                &interp_def_l,
+                &ss_grid_l,
+                conf,
+                &results_def_l,
+            );
+        } else if (conf.corr_strategy == .raster and conf.seed_strategy == .fft_multi_win) {
+            if (shouldUpdateRef(
+                img_num,
+                &results_def_l,
+                conf.incremental_cond,
+                conf.incremental_val,
+            )) {
+                results_ref_l.copyFrom(results_def_l);
+                interp_ref_l.deinit(allocator);
+                interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
+
+                const roi_updated = try roi_update.propagateRoi(
                     allocator,
-                    &exec,
-                    &interp_ref_l,
-                    &interp_def_l,
+                    &results_def_l,
+                    conf,
                     &ss_grid_l,
-                    conf,
-                    &results_def_l,
+                    width,
+                    height,
                 );
-            },
-            .multiwindow => {
-                if (shouldUpdateRef(
-                    img_num,
-                    &results_def_l,
-                    conf.incremental_cond,
-                    conf.incremental_val,
-                )) {
-                    results_ref_l.copyFrom(results_def_l);
-                    interp_ref_l.deinit(allocator);
-                    interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
+                defer allocator.free(roi_updated);
 
-                    const roi_updated = try roi_update.propagateRoi(
-                        allocator,
-                        &results_def_l,
-                        conf,
-                        &ss_grid_l,
-                        width,
-                        height,
-                    );
-                    defer allocator.free(roi_updated);
-
-                    if (img_num > 1) {
-                        var active_count: usize = 0;
-                        for (0..ss_grid_l.num) |ii| {
-                            if (!results_ref_l.valid_match[ii]) {
-                                ss_grid_l.active_ss[ii] = false;
-                            }
-                            if (ss_grid_l.active_ss[ii]) {
-                                active_count += 1;
-                            }
-                        }
-                        ss_grid_l.active_total = active_count;
-                    }
-
-                    try pyramid.rebuildForNewReference(
-                        allocator,
-                        roi_updated,
-                        &ss_grid_l,
-                        results_ref_l.u,
-                        results_ref_l.v,
-                        conf,
-                        width,
-                        height,
-                    );
-                }
-
-                results_def_l.reset();
-                try scans.runMultiwindowOnly(
-                    allocator,
-                    &exec,
-                    &interp_ref_l,
-                    &interp_def_l,
-                    &pyramid,
-                    conf,
-                    &results_ref_l,
-                    &results_def_l,
-                );
-            },
-            .singlewindow_rg => {
-                if (shouldUpdateRef(
-                    img_num,
-                    &results_def_l,
-                    conf.incremental_cond,
-                    conf.incremental_val,
-                )) {
-                    results_ref_l.copyFrom(results_def_l);
-                    interp_ref_l.deinit(allocator);
-                    interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
-
-                    if (img_num > 1) {
-                        var active_count: usize = 0;
-                        for (0..ss_grid_l.num) |ii| {
-                            if (!results_ref_l.valid_match[ii]) {
-                                ss_grid_l.active_ss[ii] = false;
-                            }
-                            if (ss_grid_l.active_ss[ii]) {
-                                active_count += 1;
-                            }
-                        }
-                        ss_grid_l.active_total = active_count;
-                    }
-
+                if (img_num > 1) {
+                    var active_count: usize = 0;
                     for (0..ss_grid_l.num) |ii| {
+                        if (!results_ref_l.valid_match[ii]) {
+                            ss_grid_l.active_ss[ii] = false;
+                        }
                         if (ss_grid_l.active_ss[ii]) {
-                            ss_grid_l.coords[2 * ii] += results_ref_l.u[ii];
-                            ss_grid_l.coords[2 * ii + 1] += results_ref_l.v[ii];
+                            active_count += 1;
                         }
                     }
+                    ss_grid_l.active_total = active_count;
                 }
 
-                results_def_l.reset();
-                try scans.runSinglewindowRg(
+                try pyramid.rebuildForNewReference(
                     allocator,
-                    &exec,
-                    &interp_ref_l,
-                    &interp_def_l,
+                    roi_updated,
                     &ss_grid_l,
+                    results_ref_l.u,
+                    results_ref_l.v,
                     conf,
-                    snapped_seeds,
-                    &results_ref_l,
-                    &results_def_l,
+                    width,
+                    height,
                 );
-            },
-            .multiwindow_rg => {
-                if (shouldUpdateRef(
-                    img_num,
-                    &results_def_l,
-                    conf.incremental_cond,
-                    conf.incremental_val,
-                )) {
-                    results_ref_l.copyFrom(results_def_l);
-                    interp_ref_l.deinit(allocator);
-                    interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
+            }
 
-                    const roi_updated = try roi_update.propagateRoi(
-                        allocator,
-                        &results_def_l,
-                        conf,
-                        &ss_grid_l,
-                        width,
-                        height,
-                    );
-                    defer allocator.free(roi_updated);
+            results_def_l.reset();
+            try scans.runMultiwindowOnly(
+                allocator,
+                &exec,
+                &interp_ref_l,
+                &interp_def_l,
+                &pyramid,
+                conf,
+                &results_ref_l,
+                &results_def_l,
+            );
+        } else if (conf.corr_strategy == .reliability and
+            conf.seed_strategy == .fft_single_win)
+        {
+            if (shouldUpdateRef(
+                img_num,
+                &results_def_l,
+                conf.incremental_cond,
+                conf.incremental_val,
+            )) {
+                results_ref_l.copyFrom(results_def_l);
+                interp_ref_l.deinit(allocator);
+                interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
 
-                    if (img_num > 1) {
-                        var active_count: usize = 0;
-                        for (0..ss_grid_l.num) |ii| {
-                            if (!results_ref_l.valid_match[ii]) {
-                                ss_grid_l.active_ss[ii] = false;
-                            }
-                            if (ss_grid_l.active_ss[ii]) {
-                                active_count += 1;
-                            }
+                if (img_num > 1) {
+                    var active_count: usize = 0;
+                    for (0..ss_grid_l.num) |ii| {
+                        if (!results_ref_l.valid_match[ii]) {
+                            ss_grid_l.active_ss[ii] = false;
                         }
-                        ss_grid_l.active_total = active_count;
+                        if (ss_grid_l.active_ss[ii]) {
+                            active_count += 1;
+                        }
                     }
-
-                    try pyramid.rebuildForNewReference(
-                        allocator,
-                        roi_updated,
-                        &ss_grid_l,
-                        results_ref_l.u,
-                        results_ref_l.v,
-                        conf,
-                        width,
-                        height,
-                    );
+                    ss_grid_l.active_total = active_count;
                 }
 
-                results_def_l.reset();
-                try scans.runMultiwindowRg(
+                for (0..ss_grid_l.num) |ii| {
+                    if (ss_grid_l.active_ss[ii]) {
+                        ss_grid_l.coords[2 * ii] += results_ref_l.u[ii];
+                        ss_grid_l.coords[2 * ii + 1] += results_ref_l.v[ii];
+                    }
+                }
+            }
+
+            results_def_l.reset();
+            try scans.runSinglewindowRg(
+                allocator,
+                &exec,
+                &interp_ref_l,
+                &interp_def_l,
+                &ss_grid_l,
+                conf,
+                snapped_seeds,
+                &results_ref_l,
+                &results_def_l,
+            );
+        } else {
+            if (shouldUpdateRef(
+                img_num,
+                &results_def_l,
+                conf.incremental_cond,
+                conf.incremental_val,
+            )) {
+                results_ref_l.copyFrom(results_def_l);
+                interp_ref_l.deinit(allocator);
+                interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
+
+                const roi_updated = try roi_update.propagateRoi(
                     allocator,
-                    &exec,
-                    &interp_ref_l,
-                    &interp_def_l,
-                    &pyramid,
-                    conf,
-                    snapped_seeds,
-                    &results_ref_l,
                     &results_def_l,
+                    conf,
+                    &ss_grid_l,
+                    width,
+                    height,
                 );
-            },
+                defer allocator.free(roi_updated);
+
+                if (img_num > 1) {
+                    var active_count: usize = 0;
+                    for (0..ss_grid_l.num) |ii| {
+                        if (!results_ref_l.valid_match[ii]) {
+                            ss_grid_l.active_ss[ii] = false;
+                        }
+                        if (ss_grid_l.active_ss[ii]) {
+                            active_count += 1;
+                        }
+                    }
+                    ss_grid_l.active_total = active_count;
+                }
+
+                try pyramid.rebuildForNewReference(
+                    allocator,
+                    roi_updated,
+                    &ss_grid_l,
+                    results_ref_l.u,
+                    results_ref_l.v,
+                    conf,
+                    width,
+                    height,
+                );
+            }
+
+            results_def_l.reset();
+            try scans.runMultiwindowRg(
+                allocator,
+                &exec,
+                &interp_ref_l,
+                &interp_def_l,
+                &pyramid,
+                conf,
+                snapped_seeds,
+                &results_ref_l,
+                &results_def_l,
+            );
         }
 
         out_results.storeFrame(img_num - 1, &results_def_l, &ss_grid_l_0, conf.save);
@@ -474,77 +541,7 @@ fn calculate2dCore(
     return out_results;
 }
 
-/// Runs 3D stereo DIC on in-memory images.
-/// `images_cam0` and `images_cam1` each contain `[ref, def_0, def_1, ...]`.
-pub fn calculate3dImages(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    images_cam0: []const image_mod.Image,
-    images_cam1: []const image_mod.Image,
-    roi_mask: []const bool,
-    calib: calib_mod.Calib,
-    conf: config.Config,
-) !results_mod.DicResults {
-    if (images_cam0.len < 2 or images_cam0.len != images_cam1.len) {
-        return error.ImageDimensionMismatch;
-    }
-    const width = images_cam0[0].width;
-    const height = images_cam0[0].height;
-    for (images_cam0) |img| {
-        if (img.width != width or img.height != height) {
-            return error.ImageDimensionMismatch;
-        }
-    }
-    for (images_cam1) |img| {
-        if (img.width != width or img.height != height) {
-            return error.ImageDimensionMismatch;
-        }
-    }
-    return calculate3dCore(
-        allocator,
-        io,
-        .{ .in_memory = images_cam0 },
-        .{ .in_memory = images_cam1 },
-        width,
-        height,
-        roi_mask,
-        calib,
-        conf,
-    );
-}
-
-/// Runs 3D stereo DIC on TIFF image paths.
-/// `paths_cam0` and `paths_cam1` each contain `[ref, def_0, def_1, ...]`.
-pub fn calculate3dFiles(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    paths_cam0: []const []const u8,
-    paths_cam1: []const []const u8,
-    roi_mask: []const bool,
-    calib: calib_mod.Calib,
-    conf: config.Config,
-) !results_mod.DicResults {
-    if (paths_cam0.len < 2 or paths_cam0.len != paths_cam1.len) {
-        return error.ImageDimensionMismatch;
-    }
-    var ref_img = try image_mod.readTiff(allocator, paths_cam0[0]);
-    const width = ref_img.width;
-    const height = ref_img.height;
-    ref_img.deinit(allocator);
-    return calculate3dCore(
-        allocator,
-        io,
-        .{ .file_paths = paths_cam0 },
-        .{ .file_paths = paths_cam1 },
-        width,
-        height,
-        roi_mask,
-        calib,
-        conf,
-    );
-}
-
-fn calculate3dCore(
+fn correlate3dCore(
     allocator: std.mem.Allocator,
     io: std.Io,
     source_l: ImageSource,
@@ -556,7 +553,7 @@ fn calculate3dCore(
     conf: config.Config,
 ) !results_mod.DicResults {
     _ = io;
-    if (conf.scan_method != .multiwindow_rg and conf.scan_method != .singlewindow_rg) {
+    if (conf.corr_strategy != .reliability) {
         return error.UnsupportedIncrementalMethod;
     }
     try config.validateConfig(conf, width, height, roi_mask);
@@ -578,12 +575,12 @@ fn calculate3dCore(
     var pyramid = multiwindow_mod.MultiwindowPyramid.init(mwconf);
     defer pyramid.deinit(allocator);
 
-    var ss_grid_l: subset_mod.SubsetGrid = switch (conf.scan_method) {
-        .multiwindow_rg => blk: {
+    var ss_grid_l: subset_mod.SubsetGrid = switch (conf.seed_strategy) {
+        .fft_multi_win => blk: {
             try pyramid.build(allocator, roi_mask, conf, width, height);
             break :blk try pyramid.back().grid.clone(allocator);
         },
-        .singlewindow_rg => try subset_mod.createGrid(
+        .fft_single_win => try subset_mod.createGrid(
             allocator,
             roi_mask,
             conf.subset_step,
@@ -593,7 +590,6 @@ fn calculate3dCore(
             height,
             conf.partial_subset,
         ),
-        else => unreachable,
     };
     defer ss_grid_l.deinit(allocator);
 
@@ -695,8 +691,8 @@ fn calculate3dCore(
             conf.incremental_val,
         );
 
-        switch (conf.scan_method) {
-            .singlewindow_rg => {
+        switch (conf.seed_strategy) {
+            .fft_single_win => {
                 if (do_update) {
                     results_ref_l.copyFrom(results_def_l);
                     results_ref_r.copyFrom(results_def_r);
@@ -769,7 +765,7 @@ fn calculate3dCore(
                     false,
                 );
             },
-            .multiwindow_rg => {
+            .fft_multi_win => {
                 if (do_update) {
                     results_ref_l.copyFrom(results_def_l);
                     results_ref_r.copyFrom(results_def_r);
@@ -857,7 +853,6 @@ fn calculate3dCore(
                     false,
                 );
             },
-            else => unreachable,
         }
 
         out_results.storeStereoFrame(

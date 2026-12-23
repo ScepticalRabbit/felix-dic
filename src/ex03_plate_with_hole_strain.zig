@@ -59,13 +59,14 @@ pub fn main(init: std.process.Init) !void {
         seeds[ii] = .{ .x = meta.seed[2 * ii], .y = meta.seed[2 * ii + 1] };
     }
 
-    var dic_res = try felix.calculate2dFiles(allocator, io, paths, roi.mask, .{
+    var dic_res = try felix.correlate2dFiles(allocator, io, paths, roi.mask, .{
         .subset_size = meta.subset_size,
         .subset_step = meta.subset_step,
         .shape_func = .affine,
         .max_disp = meta.max_displacement,
         .corr_crit = .znssd,
-        .scan_method = .multiwindow_rg,
+        .seed_strategy = .fft_multi_win,
+        .corr_strategy = .reliability,
         .seeds = seeds,
     });
     defer dic_res.deinit(allocator);

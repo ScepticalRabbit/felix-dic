@@ -100,14 +100,15 @@ pub fn main(init: std.process.Init) !void {
         .corr_crit = .znssd,
         .shape_func = .affine,
         .optimizer = .icgn,
-        .scan_method = .multiwindow_rg,
+        .seed_strategy = .fft_multi_win,
+        .corr_strategy = .reliability,
         .num_threads = threads,
         .seeds = seeds,
     };
 
     // Warmup run
     {
-        var warm = try felix.calculate2dFiles(allocator, io, paths, roi.mask, conf);
+        var warm = try felix.correlate2dFiles(allocator, io, paths, roi.mask, conf);
         warm.deinit(allocator);
     }
 
@@ -118,7 +119,7 @@ pub fn main(init: std.process.Init) !void {
 
     for (0..runs) |rr| {
         const t0 = std.Io.Clock.awake.now(io);
-        var res = try felix.calculate2dFiles(allocator, io, paths, roi.mask, conf);
+        var res = try felix.correlate2dFiles(allocator, io, paths, roi.mask, conf);
         const t1 = std.Io.Clock.awake.now(io);
         num_subsets = res.num_ss;
         num_frames = res.num_frames;

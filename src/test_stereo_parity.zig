@@ -131,7 +131,8 @@ fn makeBaseStereoConf(
         .max_disp = 60,
         .corr_crit = .znssd,
         .shape_func = shape_fn,
-        .scan_method = .multiwindow_rg,
+        .seed_strategy = .fft_multi_win,
+        .corr_strategy = .reliability,
         .optimizer = optimizer,
         .image_filter_kernel = 1,
         .incremental_cond = if (incremental) .image else .off,
@@ -170,7 +171,7 @@ test "stereo: test_3d_rg_znssd_affine (FALM and ICGN)" {
 
     for (OPTIMIZERS) |opt| {
         const conf = makeBaseStereoConf(.affine, opt, false);
-        var res = try felix.calculate3dFiles(
+        var res = try felix.correlate3dFiles(
             allocator,
             io,
             paths0,
@@ -213,7 +214,7 @@ test "stereo: test_3d_rg_znssd_affine_incremental (FALM and ICGN)" {
 
     for (OPTIMIZERS) |opt| {
         const conf = makeBaseStereoConf(.affine, opt, true);
-        var res = try felix.calculate3dFiles(
+        var res = try felix.correlate3dFiles(
             allocator,
             io,
             paths0,
@@ -256,7 +257,7 @@ test "stereo: test_3d_rg_znssd_quad (FALM and ICGN)" {
 
     for (OPTIMIZERS) |opt| {
         const conf = makeBaseStereoConf(.quad, opt, false);
-        var res = try felix.calculate3dFiles(
+        var res = try felix.correlate3dFiles(
             allocator,
             io,
             paths0,
@@ -314,7 +315,7 @@ test "stereo: test_f64_stereo_support (in-memory images, FALM and ICGN)" {
 
     for (OPTIMIZERS) |opt| {
         const conf = makeBaseStereoConf(.affine, opt, false);
-        var res = try felix.calculate3dImages(
+        var res = try felix.correlate3dImages(
             allocator,
             io,
             imgs0,
@@ -368,13 +369,14 @@ test "stereo: ex09 plate-with-hole 3D DIC to 3D strain end-to-end" {
         .max_disp = meta.max_displacement,
         .corr_crit = .znssd,
         .shape_func = .affine,
-        .scan_method = .multiwindow_rg,
+        .seed_strategy = .fft_multi_win,
+        .corr_strategy = .reliability,
         .optimizer = .icgn,
         .seeds = &seeds,
         .num_threads = 4,
     };
 
-    var dic_res = try felix.calculate3dFiles(
+    var dic_res = try felix.correlate3dFiles(
         allocator,
         io,
         &paths0,

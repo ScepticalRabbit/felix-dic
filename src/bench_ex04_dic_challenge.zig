@@ -42,6 +42,8 @@ pub fn main(init: std.process.Init) !void {
     var runs: usize = 5;
     var threads: usize = 1;
     var out_dir: ?[]const u8 = null;
+    var corr_strategy: felix.CorrStrategy = .reliability;
+    var seed_strategy: felix.SeedStrategy = .fft_multi_win;
 
     var args = try init.minimal.args.iterateAllocator(allocator);
     defer args.deinit();
@@ -55,6 +57,22 @@ pub fn main(init: std.process.Init) !void {
             if (args.next()) |v| threads = try parseUsizeArg(v);
         } else if (std.mem.eql(u8, arg, "--out-dir")) {
             if (args.next()) |v| out_dir = v;
+        } else if (std.mem.eql(u8, arg, "--corr-strategy")) {
+            if (args.next()) |v| {
+                if (std.mem.eql(u8, v, "raster")) {
+                    corr_strategy = .raster;
+                } else {
+                    corr_strategy = .reliability;
+                }
+            }
+        } else if (std.mem.eql(u8, arg, "--seed-strategy")) {
+            if (args.next()) |v| {
+                if (std.mem.eql(u8, v, "fft_single_win")) {
+                    seed_strategy = .fft_single_win;
+                } else {
+                    seed_strategy = .fft_multi_win;
+                }
+            }
         }
     }
 
@@ -89,14 +107,15 @@ pub fn main(init: std.process.Init) !void {
         .corr_crit = .znssd,
         .shape_func = .affine,
         .optimizer = .icgn,
-        .scan_method = .multiwindow_rg,
+        .seed_strategy = seed_strategy,
+        .corr_strategy = corr_strategy,
         .num_threads = threads,
         .seeds = &seeds,
     };
 
     // Warmup run
     {
-        var warm = try felix.calculate2dFiles(allocator, io, &paths, roi.mask, conf);
+        var warm = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, conf);
         warm.deinit(allocator);
     }
 
@@ -106,7 +125,7 @@ pub fn main(init: std.process.Init) !void {
 
     for (0..runs) |rr| {
         const t0 = std.Io.Clock.awake.now(io);
-        var res = try felix.calculate2dFiles(allocator, io, &paths, roi.mask, conf);
+        var res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, conf);
         const t1 = std.Io.Clock.awake.now(io);
         num_subsets = res.num_ss;
         res.deinit(allocator);

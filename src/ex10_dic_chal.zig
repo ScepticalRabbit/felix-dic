@@ -57,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
     const paths1 = [_][]const u8{ meta.ref1, meta.ref1 };
 
     const t0 = std.Io.Clock.awake.now(io);
-    var res = try felix.calculate3dFiles(
+    var res = try felix.correlate3dFiles(
         allocator,
         io,
         &paths0,
@@ -69,7 +69,8 @@ pub fn main(init: std.process.Init) !void {
             .subset_step = meta.subset_step,
             .corr_crit = .znssd,
             .shape_func = .affine,
-            .scan_method = .singlewindow_rg,
+            .seed_strategy = .fft_single_win,
+            .corr_strategy = .reliability,
             .optimizer = .icgn,
             .seeds = seeds,
             .num_threads = 8,
