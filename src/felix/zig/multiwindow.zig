@@ -208,7 +208,7 @@ pub const WindowLevel = struct {
         window_level: usize,
         search_area: usize,
     ) !void {
-        const workers = @min(exec.workers_num, level.grid.num);
+        const workers = @max(@as(usize, 1), exec.workers_num);
         const workspaces = try allocator.alloc(fourier_mod.FftWorkspace(Real), workers);
         defer allocator.free(workspaces);
 

@@ -167,6 +167,12 @@ pub fn build(b: *std.Build) void {
             .description = "Run 3D stereo DIC performance benchmark",
             .source_path = "src/bench_stereo_3d.zig",
         },
+        .{
+            .step_name = "dicstress",
+            .exe_name = "run_dicstress",
+            .description = "Run dicstress raster vs reliability comparison",
+            .source_path = "src/run_dicstress.zig",
+        },
     };
 
     for (examples) |entry| {

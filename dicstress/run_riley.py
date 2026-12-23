@@ -13,11 +13,16 @@ import riley
 HERE = Path(__file__).resolve().parent
 OUT_DIR = HERE / "out"
 CASES = ("tension", "tension_shear")
+STRESS_LEVELS = {
+    "stressmed": {"tension": 0.50, "tension_shear": 0.25},
+    "stresshigh": {"tension": 1.00, "tension_shear": 1.00},
+}
 LIGHT_MODES = ("perlin", "perlin_grad")
 
 
 def render_case(
     name: str,
+    stress_level: str,
     light_mode: str,
     *,
     stereo: bool,
@@ -39,8 +44,13 @@ def render_case(
     block = sim.elem_blocks["connect1"]
     assert sim.disp is not None
 
-    # Keep only undeformed (frame 0) and highly deformed (last frame).
-    frame_idxs = riley.frames_first_last_idxs(sim.disp[0].shape[1])
+    # Pick undeformed (frame 0) and target deformation fraction frame.
+    y_max = float(np.max(sim.coords[:, 1]))
+    top_mask = sim.coords[:, 1] > (y_max - 1e-3)
+    uy_top = np.mean(sim.disp[1][top_mask, :], axis=0)
+    target_uy = STRESS_LEVELS[stress_level][name] * float(uy_top[-1])
+    def_idx = int(np.argmin(np.abs(uy_top - target_uy)))
+    frame_idxs = [0, def_idx]
     zeros_z = np.zeros((sim.coords.shape[0], len(frame_idxs)), dtype=np.float64)
     disp = (
         sim.disp[0][:, frame_idxs],
@@ -176,7 +186,7 @@ def render_case(
         cameras = (cam0, cam1)
 
     view_tag = "stereo" if stereo else "2d"
-    tag = f"{name}_{light_mode}_{view_tag}"
+    tag = f"{name}_{stress_level}_{light_mode}_{view_tag}"
     case_out = OUT_DIR / tag
     case_out.mkdir(parents=True, exist_ok=True)
 
@@ -206,6 +216,12 @@ def main() -> None:
         default=list(CASES),
     )
     parser.add_argument(
+        "--stress-levels",
+        nargs="+",
+        choices=list(STRESS_LEVELS.keys()),
+        default=list(STRESS_LEVELS.keys()),
+    )
+    parser.add_argument(
         "--light-modes",
         nargs="+",
         choices=list(LIGHT_MODES),
@@ -219,16 +235,18 @@ def main() -> None:
     args = parser.parse_args()
 
     for name in args.cases:
-        for light_mode in args.light_modes:
-            render_case(
-                name,
-                light_mode,
-                stereo=args.stereo,
-                threads=args.threads,
-                speckle_px=args.speckle_px,
-                sub_sample=args.sub_sample,
-                psf_sigma=args.psf_sigma,
-            )
+        for stress_level in args.stress_levels:
+            for light_mode in args.light_modes:
+                render_case(
+                    name,
+                    stress_level,
+                    light_mode,
+                    stereo=args.stereo,
+                    threads=args.threads,
+                    speckle_px=args.speckle_px,
+                    sub_sample=args.sub_sample,
+                    psf_sigma=args.psf_sigma,
+                )
 
 
 if __name__ == "__main__":

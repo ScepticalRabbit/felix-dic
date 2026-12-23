@@ -44,6 +44,7 @@ pub const SeedStrategy = enum {
 
 pub const CorrStrategy = enum {
     raster,
+    raster_simd,
     reliability,
 };
 

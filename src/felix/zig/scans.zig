@@ -7,11 +7,13 @@
 
 const std = @import("std");
 const lagomath = @import("lagomath");
+const buildconfig = @import("buildconfig.zig");
 const config = @import("config.zig");
 const fourier_mod = @import("fourier.zig");
 const interp_mod = @import("interp.zig");
 const multiwindow_mod = @import("multiwindow.zig");
 const optimizer_mod = @import("optimizer.zig");
+const optimizer_simd = @import("optimizer_simd.zig");
 const parachunkexec = @import("parachunkexec.zig");
 const results_mod = @import("results.zig");
 const rg_mod = @import("rg.zig");
@@ -155,6 +157,132 @@ pub fn runRaster(
         .results_def = results_def,
     };
     try exec.runStaticRange(&ctx, Ctx.run, ss_grid.num);
+}
+
+pub fn runMultiwindowRasterSimd(
+    allocator: std.mem.Allocator,
+    exec: *parachunkexec.ParaChunkExecutor,
+    interp_ref: *const interp_mod.Interpolator,
+    interp_def: *const interp_mod.Interpolator,
+    pyramid: *multiwindow_mod.MultiwindowPyramid,
+    conf: config.Config,
+    results_ref: *const results_mod.ResultArrays,
+    results_def: *results_mod.ResultArrays,
+) !void {
+    try pyramid.calcRigidDisplacements(
+        allocator,
+        exec,
+        interp_ref,
+        interp_def,
+        conf.fft_precision,
+    );
+
+    const finest = pyramid.back();
+    const num_ss = finest.grid.num;
+    if (num_ss == 0) {
+        return;
+    }
+
+    const S = buildconfig.S;
+    const Ctx = struct {
+        allocator: std.mem.Allocator,
+        interp_ref: *const interp_mod.Interpolator,
+        interp_def: *const interp_mod.Interpolator,
+        finest: *const multiwindow_mod.WindowLevel,
+        conf: config.Config,
+        results_ref: *const results_mod.ResultArrays,
+        results_def: *results_mod.ResultArrays,
+
+        fn run(ctx_ptr: *anyopaque, _: usize, start_idx: usize, end_idx: usize) void {
+            const ctx: *@This() = @ptrCast(@alignCast(ctx_ptr));
+            const size_x: usize = @intCast(ctx.finest.grid.size_x);
+            const size_y: usize = @intCast(ctx.finest.grid.size_y);
+            var opt_simd = optimizer_simd.OptimizerSimd.init(
+                ctx.allocator,
+                ctx.conf.shape_func,
+                ctx.conf.corr_crit,
+                ctx.conf.max_iter,
+                ctx.conf.precision,
+                ctx.conf.threshold,
+                size_x,
+                size_y,
+            ) catch return;
+            defer opt_simd.deinit(ctx.allocator);
+
+            var batch_idx: [S]usize = undefined;
+            var cx_arr: [S]f64 = undefined;
+            var cy_arr: [S]f64 = undefined;
+            var u0_arr: [S]f64 = undefined;
+            var v0_arr: [S]f64 = undefined;
+            var count: usize = 0;
+
+            for (start_idx..end_idx) |ss| {
+                if (!ctx.finest.grid.active_ss[ss]) {
+                    continue;
+                }
+                batch_idx[count] = ss;
+                cx_arr[count] = ctx.finest.grid.coords[2 * ss];
+                cy_arr[count] = ctx.finest.grid.coords[2 * ss + 1];
+                u0_arr[count] = ctx.finest.u[ss];
+                v0_arr[count] = ctx.finest.v[ss];
+                count += 1;
+
+                if (count == S) {
+                    const batch_res = opt_simd.solveBatch(
+                        cx_arr,
+                        cy_arr,
+                        u0_arr,
+                        v0_arr,
+                        ctx.interp_ref,
+                        ctx.interp_def,
+                    );
+                    for (0..S) |ll| {
+                        var r = batch_res[ll];
+                        const s_id = batch_idx[ll];
+                        r.u += ctx.results_ref.u[s_id];
+                        r.v += ctx.results_ref.v[s_id];
+                        ctx.results_def.setSubset(r, s_id);
+                    }
+                    count = 0;
+                }
+            }
+
+            if (count > 0) {
+                for (count..S) |ll| {
+                    cx_arr[ll] = cx_arr[0];
+                    cy_arr[ll] = cy_arr[0];
+                    u0_arr[ll] = u0_arr[0];
+                    v0_arr[ll] = v0_arr[0];
+                }
+                const batch_res = opt_simd.solveBatch(
+                    cx_arr,
+                    cy_arr,
+                    u0_arr,
+                    v0_arr,
+                    ctx.interp_ref,
+                    ctx.interp_def,
+                );
+                for (0..count) |ll| {
+                    var r = batch_res[ll];
+                    const s_id = batch_idx[ll];
+                    r.u += ctx.results_ref.u[s_id];
+                    r.v += ctx.results_ref.v[s_id];
+                    ctx.results_def.setSubset(r, s_id);
+                }
+            }
+        }
+    };
+
+    var ctx = Ctx{
+        .allocator = allocator,
+        .interp_ref = interp_ref,
+        .interp_def = interp_def,
+        .finest = finest,
+        .conf = conf,
+        .results_ref = results_ref,
+        .results_def = results_def,
+    };
+    try exec.runStaticRange(&ctx, Ctx.run, num_ss);
 }
 
 pub fn runMultiwindowOnly(
