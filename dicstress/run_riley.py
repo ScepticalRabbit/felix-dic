@@ -78,8 +78,11 @@ def render_case(
     mm_per_px = standoff * pixels_size[0] / focal_length
     cell_size_mm = speckle_px * mm_per_px
 
-    # Physical UVs in mm; Perlin intensity strictly in [0.2, 0.8] (no clipping).
-    uvs = np.ascontiguousarray(sim.coords[:, :2], dtype=np.float64)
+    # Normalize UVs uniformly into [0, 1]; Perlin cell_size is in plate mm.
+    xy = np.ascontiguousarray(sim.coords[:, :2], dtype=np.float64)
+    xy_min = np.min(xy, axis=0)
+    xy_span = float(np.max(np.max(xy, axis=0) - xy_min))
+    uvs = np.ascontiguousarray((xy - xy_min) / xy_span, dtype=np.float64)
     perlin = riley.SpeckleShader(
         uvs=uvs,
         params=riley.Perlin2DParams(
