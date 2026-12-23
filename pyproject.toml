@@ -1,0 +1,38 @@
+[project]
+name = "felix-dic"
+version = "2026.12.0"
+description = "A native Zig digital image correlation (DIC) engine."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "License :: OSI Approved :: MIT License",
+]
+dependencies = [
+  "numpy>=2.0.0",
+]
+
+[project.urls]
+Repository = "https://github.com/Computer-Aided-Validation-Laboratory/felix-dic"
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=9.0.0",
+  "pyvale",
+]
+bench = [
+  "pyvale",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=9.0.0",
+  "pyvale",
+]
+bench = [
+  "pyvale",
+]

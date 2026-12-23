@@ -1,0 +1,489 @@
+// --------------------------------------------------------------------------------------
+// Felix: A Native Zig Digital Image Correlation (DIC) Engine
+//
+// Copyright (c) 2025-2026 The Computer Aided Validation Team
+// Licensed under the MIT License (see LICENSE file for details)
+// --------------------------------------------------------------------------------------
+// Lifted 2D DIC test suite from pyvale/tests/dic/test_dic.py (commit 679ec2db)
+
+const std = @import("std");
+const felix = @import("felix");
+
+const TestMeta = struct {
+    rigid_ref: []const u8,
+    rigid_def_small: []const []const u8,
+    rigid_def_25px: []const u8,
+    rigid_def_50px: []const u8,
+    hydro_ref: []const u8,
+    hydro_def: []const []const u8,
+};
+
+const U_GT = [_]f64{ 0.0, 0.4, 0.8, 1.0 };
+const SEED = [_]felix.SeedPoint{.{ .x = 50, .y = 200 }};
+const OPTIMIZERS = [_]felix.OptimizerKind{ .falm, .icgn };
+
+fn loadTestMeta(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+) !std.json.Parsed(TestMeta) {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(
+        io,
+        "data/tests/meta.json",
+        allocator,
+        .limited(1024 * 1024),
+    );
+    defer allocator.free(bytes);
+    return std.json.parseFromSlice(TestMeta, allocator, bytes, .{
+        .allocate = .alloc_always,
+    });
+}
+
+fn buildPaths(
+    allocator: std.mem.Allocator,
+    ref_path: []const u8,
+    def_paths: []const []const u8,
+) ![][]const u8 {
+    const paths = try allocator.alloc([]const u8, 1 + def_paths.len);
+    paths[0] = ref_path;
+    for (def_paths, 0..) |dp, ii| {
+        paths[1 + ii] = dp;
+    }
+    return paths;
+}
+
+fn validateRigid(res: *const felix.DicResults, gt: []const f64, atol: f64) !void {
+    try std.testing.expectEqual(gt.len, res.num_frames);
+    try std.testing.expect(res.num_ss > 0);
+    for (0..res.num_frames) |ff| {
+        const off = ff * res.num_ss;
+        const expected_u = gt[ff];
+        const expected_v = -gt[ff];
+        for (0..res.num_ss) |ii| {
+            try std.testing.expectApproxEqAbs(expected_u, res.u[off + ii], atol);
+            try std.testing.expectApproxEqAbs(expected_v, res.v[off + ii], atol);
+        }
+    }
+}
+
+fn validateHydro(res: *const felix.DicResults, gt: []const f64, atol: f64) !void {
+    try std.testing.expectEqual(gt.len, res.num_frames);
+    try std.testing.expect(res.num_ss > 0);
+    const cx: f64 = 249.0 / 2.0;
+    const cy: f64 = 399.0 / 2.0;
+    const width: f64 = 999.0;
+    const height: f64 = 1499.0;
+
+    for (0..res.num_frames) |ff| {
+        const off = ff * res.num_ss;
+        const edge_disp = gt[ff];
+        for (0..res.num_ss) |ii| {
+            const xx: f64 = @floatFromInt(res.ss_x[ii]);
+            const yy: f64 = @floatFromInt(res.ss_y[ii]);
+            const u_gt = 2.0 * edge_disp * (xx - cx) / width;
+            const v_gt = 2.0 * edge_disp * (yy - cy) / height;
+            try std.testing.expectApproxEqAbs(u_gt, res.u[off + ii], atol);
+            try std.testing.expectApproxEqAbs(v_gt, res.v[off + ii], atol);
+        }
+    }
+}
+
+fn makeRandomImage(
+    comptime T: type,
+    allocator: std.mem.Allocator,
+    width: usize,
+    height: usize,
+    seed_val: u64,
+) !felix.Image {
+    var prng = std.Random.DefaultPrng.init(seed_val);
+    const rng = prng.random();
+    const buf = try allocator.alloc(T, width * height);
+    for (buf) |*val| {
+        val.* = @floatCast(rng.float(f64) * 200.0);
+    }
+    return felix.Image{
+        .width = width,
+        .height = height,
+        .data = if (T == f32) .{ .f32 = buf } else .{ .f64 = buf },
+    };
+}
+
+fn rollImage(
+    comptime T: type,
+    allocator: std.mem.Allocator,
+    src: felix.Image,
+    shift_x: isize,
+    shift_y: isize,
+) !felix.Image {
+    const src_slice = if (T == f32) src.data.f32 else src.data.f64;
+    const dst_slice = try allocator.alloc(T, src.width * src.height);
+    const w_i: isize = @intCast(src.width);
+    const h_i: isize = @intCast(src.height);
+
+    for (0..src.height) |yy| {
+        const dst_y: usize = @intCast(@mod(@as(isize, @intCast(yy)) + shift_y, h_i));
+        for (0..src.width) |xx| {
+            const dst_x: usize = @intCast(@mod(@as(isize, @intCast(xx)) + shift_x, w_i));
+            dst_slice[dst_y * src.width + dst_x] = src_slice[yy * src.width + xx];
+        }
+    }
+    return felix.Image{
+        .width = src.width,
+        .height = src.height,
+        .data = if (T == f32) .{ .f32 = dst_slice } else .{ .f64 = dst_slice },
+    };
+}
+
+test "test_2d_ssd_rigid" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const parsed = try loadTestMeta(allocator, io);
+    defer parsed.deinit();
+    const meta = parsed.value;
+
+    var ref_img = try felix.readTiff(allocator, meta.rigid_ref);
+    const width = ref_img.width;
+    const height = ref_img.height;
+    ref_img.deinit(allocator);
+
+    var roi = try felix.RoiMask.initRectBoundary(allocator, width, height, 5, 100, 5, 100);
+    defer roi.deinit(allocator);
+    const paths = try buildPaths(allocator, meta.rigid_ref, meta.rigid_def_small);
+    defer allocator.free(paths);
+
+    for (OPTIMIZERS) |opt_kind| {
+        var res = try felix.calculate2dFiles(allocator, io, paths, roi.mask, .{
+            .subset_size = 31,
+            .subset_step = 15,
+            .max_disp = 60,
+            .corr_crit = .ssd,
+            .shape_func = .affine,
+            .scan_method = .multiwindow_rg,
+            .image_filter_kernel = 1,
+            .optimizer = opt_kind,
+            .num_threads = 1,
+            .seeds = &SEED,
+        });
+        defer res.deinit(allocator);
+        try validateRigid(&res, &U_GT, 0.01);
+    }
+}
+
+test "test_2d_nssd_scaled_and_znssd_scaled_offset_rigid" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const parsed = try loadTestMeta(allocator, io);
+    defer parsed.deinit();
+    const meta = parsed.value;
+
+    var ref_img = try felix.readTiff(allocator, meta.rigid_ref);
+    defer ref_img.deinit(allocator);
+    var def_img = try felix.readTiff(allocator, meta.rigid_def_small[2]);
+    defer def_img.deinit(allocator);
+
+    const num_px = ref_img.width * ref_img.height;
+    const scaled_u8 = try allocator.alloc(u8, num_px);
+    const scaled_off_u8 = try allocator.alloc(u8, num_px);
+    for (0..num_px) |ii| {
+        const px_x = ii % def_img.width;
+        const px_y = ii / def_img.width;
+        const val_f: f32 = @floatCast(def_img.getPixelF64(px_x, px_y));
+        scaled_u8[ii] = @intFromFloat(val_f * 0.5);
+        scaled_off_u8[ii] = @intFromFloat(val_f * 0.5 + 50.0);
+    }
+    var def_scaled = felix.Image{
+        .width = def_img.width,
+        .height = def_img.height,
+        .data = .{ .u8 = scaled_u8 },
+    };
+    defer def_scaled.deinit(allocator);
+    var def_scaled_off = felix.Image{
+        .width = def_img.width,
+        .height = def_img.height,
+        .data = .{ .u8 = scaled_off_u8 },
+    };
+    defer def_scaled_off.deinit(allocator);
+
+    var roi = try felix.RoiMask.initRectBoundary(
+        allocator,
+        ref_img.width,
+        ref_img.height,
+        5,
+        100,
+        5,
+        100,
+    );
+    defer roi.deinit(allocator);
+
+    const imgs_nssd = [_]felix.Image{ ref_img, def_scaled };
+    const imgs_znssd = [_]felix.Image{ ref_img, def_scaled_off };
+    const gt = [_]f64{0.8};
+
+    for (OPTIMIZERS) |opt_kind| {
+        var res_nssd = try felix.calculate2dImages(allocator, io, &imgs_nssd, roi.mask, .{
+            .subset_size = 31,
+            .subset_step = 15,
+            .max_disp = 60,
+            .corr_crit = .nssd,
+            .shape_func = .affine,
+            .scan_method = .multiwindow_rg,
+            .image_filter_kernel = 1,
+            .optimizer = opt_kind,
+            .num_threads = 1,
+            .seeds = &SEED,
+        });
+        defer res_nssd.deinit(allocator);
+        try validateRigid(&res_nssd, &gt, 0.01);
+
+        var res_znssd = try felix.calculate2dImages(allocator, io, &imgs_znssd, roi.mask, .{
+            .subset_size = 31,
+            .subset_step = 15,
+            .max_disp = 60,
+            .corr_crit = .znssd,
+            .shape_func = .affine,
+            .scan_method = .multiwindow_rg,
+            .image_filter_kernel = 1,
+            .optimizer = opt_kind,
+            .num_threads = 1,
+            .seeds = &SEED,
+        });
+        defer res_znssd.deinit(allocator);
+        try validateRigid(&res_znssd, &gt, 0.01);
+    }
+}
+
+test "test_2d_raster_and_rg_variants" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const parsed = try loadTestMeta(allocator, io);
+    defer parsed.deinit();
+    const meta = parsed.value;
+
+    var ref_img = try felix.readTiff(allocator, meta.rigid_ref);
+    const width = ref_img.width;
+    const height = ref_img.height;
+    ref_img.deinit(allocator);
+
+    var roi = try felix.RoiMask.initRectBoundary(allocator, width, height, 5, 100, 5, 100);
+    defer roi.deinit(allocator);
+    const paths = try buildPaths(allocator, meta.rigid_ref, meta.rigid_def_small);
+    defer allocator.free(paths);
+
+    const Case = struct {
+        method: felix.ScanMethod,
+        crit: felix.CorrCrit,
+        shape: felix.ShapeFunc,
+    };
+    const cases = [_]Case{
+        .{ .method = .raster, .crit = .znssd, .shape = .affine },
+        .{ .method = .raster, .crit = .znssd, .shape = .rigid },
+        .{ .method = .raster, .crit = .nssd, .shape = .affine },
+        .{ .method = .multiwindow_rg, .crit = .znssd, .shape = .affine },
+        .{ .method = .multiwindow_rg, .crit = .znssd, .shape = .quad },
+        .{ .method = .singlewindow_rg, .crit = .znssd, .shape = .affine },
+    };
+
+    for (cases) |tc| {
+        for (OPTIMIZERS) |opt_kind| {
+            var res = try felix.calculate2dFiles(allocator, io, paths, roi.mask, .{
+                .subset_size = 31,
+                .subset_step = 15,
+                .max_disp = 60,
+                .corr_crit = tc.crit,
+                .shape_func = tc.shape,
+                .scan_method = tc.method,
+                .image_filter_kernel = 1,
+                .optimizer = opt_kind,
+                .num_threads = 1,
+                .seeds = &SEED,
+            });
+            defer res.deinit(allocator);
+            try validateRigid(&res, &U_GT, 0.01);
+        }
+    }
+}
+
+test "test_2d_large_displacements_fft_methods" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const parsed = try loadTestMeta(allocator, io);
+    defer parsed.deinit();
+    const meta = parsed.value;
+
+    var ref_img = try felix.readTiff(allocator, meta.rigid_ref);
+    const width = ref_img.width;
+    const height = ref_img.height;
+    ref_img.deinit(allocator);
+
+    var roi = try felix.RoiMask.initRectBoundary(allocator, width, height, 5, 100, 5, 100);
+    defer roi.deinit(allocator);
+
+    const paths = [_][]const u8{
+        meta.rigid_ref,
+        meta.rigid_def_25px,
+        meta.rigid_def_50px,
+    };
+    const gt = [_]f64{ 25.0, 50.0 };
+
+    // MULTIWINDOW (FFT-only, even subset_size=32)
+    {
+        var res = try felix.calculate2dFiles(allocator, io, &paths, roi.mask, .{
+            .subset_size = 32,
+            .subset_step = 16,
+            .max_disp = 100,
+            .corr_crit = .znssd,
+            .shape_func = .rigid,
+            .scan_method = .multiwindow,
+            .image_filter_kernel = 1,
+            .num_threads = 1,
+            .seeds = &SEED,
+        });
+        defer res.deinit(allocator);
+        try validateRigid(&res, &gt, 0.01);
+    }
+
+    // MULTIWINDOW_RG & SINGLEWINDOW_RG
+    const rg_methods = [_]felix.ScanMethod{ .multiwindow_rg, .singlewindow_rg };
+    for (rg_methods) |method| {
+        for (OPTIMIZERS) |opt_kind| {
+            var res = try felix.calculate2dFiles(allocator, io, &paths, roi.mask, .{
+                .subset_size = 31,
+                .subset_step = 15,
+                .max_disp = 100,
+                .corr_crit = .znssd,
+                .shape_func = .rigid,
+                .scan_method = method,
+                .image_filter_kernel = 1,
+                .optimizer = opt_kind,
+                .num_threads = 1,
+                .seeds = &SEED,
+            });
+            defer res.deinit(allocator);
+            try validateRigid(&res, &gt, 0.01);
+        }
+    }
+}
+
+test "test_2d_hydro_rg_znssd_affine_and_quad" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const parsed = try loadTestMeta(allocator, io);
+    defer parsed.deinit();
+    const meta = parsed.value;
+
+    var ref_img = try felix.readTiff(allocator, meta.hydro_ref);
+    const width = ref_img.width;
+    const height = ref_img.height;
+    ref_img.deinit(allocator);
+
+    var roi = try felix.RoiMask.initRectBoundary(allocator, width, height, 10, 10, 10, 10);
+    defer roi.deinit(allocator);
+    const paths = try buildPaths(allocator, meta.hydro_ref, meta.hydro_def);
+    defer allocator.free(paths);
+
+    for (OPTIMIZERS) |opt_kind| {
+        var res_aff = try felix.calculate2dFiles(allocator, io, paths, roi.mask, .{
+            .subset_size = 21,
+            .subset_step = 10,
+            .max_disp = 2,
+            .corr_crit = .znssd,
+            .shape_func = .affine,
+            .scan_method = .multiwindow_rg,
+            .image_filter_kernel = 1,
+            .optimizer = opt_kind,
+            .num_threads = 1,
+            .seeds = &SEED,
+        });
+        defer res_aff.deinit(allocator);
+        try validateHydro(&res_aff, &U_GT, 0.005);
+
+        var res_quad = try felix.calculate2dFiles(allocator, io, paths, roi.mask, .{
+            .subset_size = 21,
+            .subset_step = 10,
+            .max_disp = 2,
+            .corr_crit = .znssd,
+            .shape_func = .quad,
+            .scan_method = .multiwindow_rg,
+            .image_filter_kernel = 1,
+            .optimizer = opt_kind,
+            .num_threads = 1,
+            .seeds = &SEED,
+        });
+        defer res_quad.deinit(allocator);
+        try validateHydro(&res_quad, &U_GT, 0.008);
+    }
+}
+
+test "test_f32_and_f64_support_with_filter_and_fft" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const gt = [_]f64{1.0};
+
+    var roi = try felix.RoiMask.initRectBoundary(allocator, 400, 400, 10, 10, 10, 10);
+    defer roi.deinit(allocator);
+
+    // f32 images
+    var ref_f32 = try makeRandomImage(f32, allocator, 400, 400, 100);
+    defer ref_f32.deinit(allocator);
+    var def_f32 = try rollImage(f32, allocator, ref_f32, 1, -1);
+    defer def_f32.deinit(allocator);
+    const imgs_f32 = [_]felix.Image{ ref_f32, def_f32 };
+
+    for (OPTIMIZERS) |opt_kind| {
+        var res = try felix.calculate2dImages(allocator, io, &imgs_f32, roi.mask, .{
+            .subset_size = 31,
+            .subset_step = 15,
+            .max_disp = 10,
+            .image_filter_kernel = 1,
+            .optimizer = opt_kind,
+            .num_threads = 1,
+            .seeds = &SEED,
+        });
+        defer res.deinit(allocator);
+        try validateRigid(&res, &gt, 0.001);
+    }
+
+    // f64 images with filter (BSPLINE & HERMITE) and with FFT (F32 & F64)
+    var ref_f64 = try makeRandomImage(f64, allocator, 400, 400, 100);
+    defer ref_f64.deinit(allocator);
+    var def_f64 = try rollImage(f64, allocator, ref_f64, 1, -1);
+    defer def_f64.deinit(allocator);
+    const imgs_f64 = [_]felix.Image{ ref_f64, def_f64 };
+
+    const routines = [_]felix.InterpRoutine{ .bspline, .hermite };
+    for (routines) |routine| {
+        for (OPTIMIZERS) |opt_kind| {
+            var res = try felix.calculate2dImages(allocator, io, &imgs_f64, roi.mask, .{
+                .subset_size = 31,
+                .subset_step = 15,
+                .max_disp = 10,
+                .interp_routine = routine,
+                .scan_method = .raster,
+                .image_filter_kernel = 5,
+                .optimizer = opt_kind,
+                .num_threads = 1,
+                .seeds = &SEED,
+            });
+            defer res.deinit(allocator);
+            try validateRigid(&res, &gt, 0.01);
+        }
+    }
+
+    const fft_precs = [_]felix.FftPrecision{ .f32, .f64 };
+    for (fft_precs) |fft_prec| {
+        for (OPTIMIZERS) |opt_kind| {
+            var res = try felix.calculate2dImages(allocator, io, &imgs_f64, roi.mask, .{
+                .subset_size = 31,
+                .subset_step = 15,
+                .max_disp = 10,
+                .scan_method = .multiwindow_rg,
+                .fft_precision = fft_prec,
+                .image_filter_kernel = 1,
+                .optimizer = opt_kind,
+                .num_threads = 1,
+                .seeds = &SEED,
+            });
+            defer res.deinit(allocator);
+            try validateRigid(&res, &gt, 0.01);
+        }
+    }
+}

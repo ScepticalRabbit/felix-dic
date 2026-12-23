@@ -53,7 +53,10 @@ maths/
 # Don't commit large mesh, simulation or image files to the repo unless we have to
 *.ppm
 *.bmp
+*.tif
 *.tiff
+*.dat
+*.dic2d
 *.fimg
 *.csv
 *.msh
@@ -61,6 +64,8 @@ maths/
 *.svg
 *.png
 *.jpg
+data/examples/
+data/tests/
 
 # Exceptions: committed fast benchmark meshes and gold reference outputs
 !data/fast/
