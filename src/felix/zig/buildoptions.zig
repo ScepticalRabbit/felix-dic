@@ -18,9 +18,11 @@ pub const Precision = enum {
 };
 
 pub const SimdMode = enum { off, on };
+pub const BsplineSimdMode = enum { outer, inner };
 
 pub const Options = struct {
     precision: Precision = .f64,
     simd: SimdMode = .on,
     simd_vector_width: u32 = 0,
+    bspline_simd: BsplineSimdMode = .inner,
 };

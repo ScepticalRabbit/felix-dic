@@ -6,6 +6,7 @@
 // --------------------------------------------------------------------------------------
 
 const std = @import("std");
+const buildoptions = @import("src/felix/zig/buildoptions.zig");
 
 const ExeEntry = struct {
     step_name: []const u8,
@@ -40,6 +41,32 @@ pub fn build(b: *std.Build) void {
         "Omit debug information from built binaries",
     ) orelse false;
 
+    const defaults: buildoptions.Options = .{};
+    const simd_opt = b.option(
+        buildoptions.SimdMode,
+        "simd",
+        "SIMD mode: on or off",
+    ) orelse defaults.simd;
+    const simd_width_opt = b.option(
+        u32,
+        "simd-vector-width",
+        "SIMD vector width (0 to use default for precision)",
+    ) orelse defaults.simd_vector_width;
+    const bspline_simd_opt = b.option(
+        buildoptions.BsplineSimdMode,
+        "bspline-simd",
+        "B-spline SIMD mode: inner or outer",
+    ) orelse defaults.bspline_simd;
+
+    const opts = b.addOptions();
+    opts.addOption(buildoptions.Options, "values", .{
+        .precision = defaults.precision,
+        .simd = simd_opt,
+        .simd_vector_width = simd_width_opt,
+        .bspline_simd = bspline_simd_opt,
+    });
+    const build_options_mod = opts.createModule();
+
     const lagomath_dep = b.dependency("lagomath", .{
         .target = target,
         .optimize = optimize,
@@ -52,6 +79,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{
             .{ .name = "lagomath", .module = lagomath_module },
+            .{ .name = "build_options", .module = build_options_mod },
         },
     });
     configureModuleLinks(b, felix_module);

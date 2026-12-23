@@ -249,10 +249,12 @@ pub const OptimizerSimd = struct {
         }
 
         // 3. Factor each lane's N x N Hessian once per batch.
-        const CholFactor = lagomath.linsolve.CholeskyFactorStack(N, f64);
-        const LuFactor = lagomath.linsolve.LUFactorStack(N, f64);
-        var chol_factors: [S]?CholFactor = @splat(null);
-        var lu_factors: [S]?LuFactor = @splat(null);
+        const FactoredHess = union(enum) {
+            chol: lagomath.linsolve.CholeskyStack(N, f64),
+            lu: lagomath.linsolve.LUStack(N, f64),
+            invalid,
+        };
+        var factors: [S]FactoredHess = @splat(.invalid);
 
         var active_arr: [S]bool = valid_ref_mask;
         for (0..S) |ll| {
@@ -265,14 +267,12 @@ pub const OptimizerSimd = struct {
                     h_mat.mat[cc][rr] = h_lanes[ll];
                 }
             }
-            if (lagomath.linsolve.factorCholeskyStack(N, f64, &h_mat)) |cf| {
-                chol_factors[ll] = cf;
+            if (lagomath.linsolve.factorCholeskyStack(N, f64, h_mat)) |cf| {
+                factors[ll] = .{ .chol = cf };
+            } else |_| if (lagomath.linsolve.factorLUStack(N, f64, h_mat)) |lf| {
+                factors[ll] = .{ .lu = lf };
             } else |_| {
-                if (lagomath.linsolve.factorLUStack(N, f64, &h_mat)) |lf| {
-                    lu_factors[ll] = lf;
-                } else |_| {
-                    active_arr[ll] = false;
-                }
+                active_arr[ll] = false;
             }
         }
 
@@ -392,10 +392,21 @@ pub const OptimizerSimd = struct {
                 inline for (0..N) |kk| {
                     rhs.set(kk, -grad_lanes[kk][ll]);
                 }
-                const dp_vec = if (chol_factors[ll]) |cf|
-                    lagomath.linsolve.solveCholeskyFactoredStack(N, f64, &cf, &rhs)
-                else
-                    lagomath.linsolve.solveLUFactoredStack(N, f64, &lu_factors[ll].?, &rhs);
+                const dp_vec = switch (factors[ll]) {
+                    .chol => |cf| lagomath.linsolve.solveCholeskyFactoredStack(
+                        N,
+                        f64,
+                        cf,
+                        rhs,
+                    ) catch lagomath.Vec(N, f64).initZeros(),
+                    .lu => |lf| lagomath.linsolve.solveLUFactoredStack(
+                        N,
+                        f64,
+                        lf,
+                        rhs,
+                    ) catch lagomath.Vec(N, f64).initZeros(),
+                    .invalid => lagomath.Vec(N, f64).initZeros(),
+                };
 
                 var dp_arr: [N]f64 = undefined;
                 var dp_sq: f64 = 0.0;
@@ -415,12 +426,13 @@ pub const OptimizerSimd = struct {
                 }
 
                 var cur_p: [N]f64 = undefined;
+                var next_p: [N]f64 = undefined;
                 inline for (0..N) |kk| {
                     cur_p[kk] = p_lanes[kk][ll];
                 }
-                shapefunc.composeInverse(SHAPE, &cur_p, &dp_arr);
+                shapefunc.composeInverse(SHAPE, &cur_p, &dp_arr, &next_p);
                 inline for (0..N) |kk| {
-                    p_lanes[kk][ll] = cur_p[kk];
+                    p_lanes[kk][ll] = next_p[kk];
                 }
 
                 if (dp_norm < self.precision) {
@@ -452,7 +464,7 @@ pub const OptimizerSimd = struct {
             res.valid_match = conv_arr[ll] and
                 (self.corr_crit == .ssd or final_cost[ll] >= self.threshold);
             inline for (0..N) |kk| {
-                res.params[kk] = p_final[kk][ll];
+                res.p[kk] = p_final[kk][ll];
             }
             out[ll] = res;
         }
