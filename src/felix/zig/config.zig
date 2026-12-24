@@ -65,6 +65,13 @@ pub const OutOfFramePolicy = enum {
     skip_full_subset,
 };
 
+pub const PrintLevel = enum {
+    none,
+    summary,
+    frame,
+    detailed,
+};
+
 pub const IncrementalCond = enum {
     off,
     image,
@@ -141,6 +148,7 @@ pub const Config = struct {
     stereo_seed_strategy: StereoSeedStrategy = .epipolar_then_prev_frame,
     corr_strategy: CorrStrategy = .reliability,
     out_of_frame: OutOfFramePolicy = .skip_centre,
+    print_level: PrintLevel = .none,
     incremental_cond: IncrementalCond = .off,
     incremental_val: f64 = 1.0,
     fft_precision: FftPrecision = .f32,
@@ -149,7 +157,6 @@ pub const Config = struct {
     multiwindow: MultiwindowParams = .{},
     save: SaveConfig = .{},
     seeds: []const SeedPoint = &.{},
-    print_level: u8 = 0,
 };
 
 pub const ConfigError = error{

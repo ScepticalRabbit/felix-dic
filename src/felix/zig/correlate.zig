@@ -328,6 +328,16 @@ fn correlate2dCore(
     var out_results = try results_mod.DicResults.init(allocator, num_def_img, ss_grid_l.num);
     errdefer out_results.deinit(allocator);
     out_results.setCoordinates(&ss_grid_l_0);
+    const t_total_0 = std.Io.Clock.awake.now(io);
+    printHeader(
+        false,
+        width,
+        height,
+        ss_grid_l_0.num,
+        num_def_img,
+        exec.workers_num,
+        conf,
+    );
 
     var results_ref_l = try results_mod.ResultArrays.init(
         allocator,
@@ -644,6 +654,17 @@ fn correlate2dCore(
         }
 
         out_results.storeFrame(img_num - 1, &results_def_l, &ss_grid_l_0, conf.save);
+        const frame_ms = @as(
+            f64,
+            @floatFromInt(t_total_0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds),
+        ) / 1e6;
+        printFrameSummary(
+            conf.print_level,
+            img_num,
+            num_def_img,
+            &results_def_l,
+            frame_ms,
+        );
 
         if (conf.save.output_results) {
             const fname = try source.frameFilename(allocator, img_num);
@@ -658,7 +679,101 @@ fn correlate2dCore(
         }
     }
 
+    const total_ms = @as(
+        f64,
+        @floatFromInt(t_total_0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds),
+    ) / 1e6;
+    printFooter(conf.print_level, total_ms);
     return out_results;
+}
+
+fn printHeader(
+    is_stereo: bool,
+    width: usize,
+    height: usize,
+    num_ss: usize,
+    num_frames: usize,
+    workers: usize,
+    conf: config.Config,
+) void {
+    if (conf.print_level == .none) {
+        return;
+    }
+    const mode = if (is_stereo) "3D Stereo" else "2D";
+    std.debug.print(
+        "[felix] {s} DIC | {d}x{d} | subsets={d} (size={d}, step={d}) | " ++
+            "frames={d} | threads={d}\n",
+        .{
+            mode,
+            width,
+            height,
+            num_ss,
+            conf.subset_size,
+            conf.subset_step,
+            num_frames,
+            workers,
+        },
+    );
+    if (is_stereo) {
+        std.debug.print(
+            "[felix] strat={s} | seed={s} | stereo_seed={s} | " ++
+                "crit={s} | shape={s} | opt={s} | max_iter={d}\n",
+            .{
+                @tagName(conf.corr_strategy),
+                @tagName(conf.seed_strategy),
+                @tagName(conf.stereo_seed_strategy),
+                @tagName(conf.corr_crit),
+                @tagName(conf.shape_func),
+                @tagName(conf.optimizer),
+                conf.max_iter,
+            },
+        );
+    } else {
+        std.debug.print(
+            "[felix] strat={s} | seed={s} | crit={s} | shape={s} | " ++
+                "opt={s} | max_iter={d}\n",
+            .{
+                @tagName(conf.corr_strategy),
+                @tagName(conf.seed_strategy),
+                @tagName(conf.corr_crit),
+                @tagName(conf.shape_func),
+                @tagName(conf.optimizer),
+                conf.max_iter,
+            },
+        );
+    }
+}
+
+fn printFrameSummary(
+    level: config.PrintLevel,
+    frame_idx: usize,
+    num_frames: usize,
+    res: *const results_mod.ResultArrays,
+    ms: f64,
+) void {
+    if (level != .frame and level != .detailed) {
+        return;
+    }
+    var valid: usize = 0;
+    var sum_cost: f64 = 0.0;
+    for (0..res.num_ss) |ss| {
+        if (res.valid_match[ss] and std.math.isFinite(res.cost[ss])) {
+            valid += 1;
+            sum_cost += res.cost[ss];
+        }
+    }
+    const mean_c = if (valid > 0) sum_cost / @as(f64, @floatFromInt(valid)) else 0.0;
+    std.debug.print(
+        "[felix] frame {d}/{d} | valid={d}/{d} | mean_zncc={d:.4} | {d:.1} ms\n",
+        .{ frame_idx, num_frames, valid, res.num_ss, mean_c, ms },
+    );
+}
+
+fn printFooter(level: config.PrintLevel, total_ms: f64) void {
+    if (level == .none) {
+        return;
+    }
+    std.debug.print("[felix] done in {d:.1} ms\n", .{total_ms});
 }
 
 fn correlate3dCore(
@@ -672,7 +787,7 @@ fn correlate3dCore(
     calib: calib_mod.Calib,
     conf: config.Config,
 ) !results_mod.DicResults {
-    _ = io;
+    const t_total_0 = std.Io.Clock.awake.now(io);
     if (conf.corr_strategy == .fft_multi_win) {
         return error.UnsupportedIncrementalMethod;
     }
@@ -752,12 +867,22 @@ fn correlate3dCore(
     defer results_def_r.deinit(allocator);
 
     const stereo_geom = stereo_mod.computeStereoGeometry(calib);
+    printHeader(
+        true,
+        width,
+        height,
+        ss_grid_l_0.num,
+        num_def_img,
+        exec.workers_num,
+        conf,
+    );
 
     var interp_ref_l = try source_l.loadInterp(allocator, &exec, 0, conf);
     defer interp_ref_l.deinit(allocator);
 
     // Frame 0: stereo reconstruction of reference pair (cam0_ref, cam1_ref)
     {
+        const t_f0 = std.Io.Clock.awake.now(io);
         var interp_ref_r = try source_r.loadInterp(allocator, &exec, 0, conf);
         defer interp_ref_r.deinit(allocator);
 
@@ -843,9 +968,17 @@ fn correlate3dCore(
             &ss_grid_l_0,
             conf.save,
         );
+        const f0_ms = @as(
+            f64,
+            @floatFromInt(t_f0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds),
+        ) / 1e6;
+        if (conf.print_level == .detailed) {
+            std.debug.print("[felix] frame 0 stereo | {d:.1} ms\n", .{f0_ms});
+        }
     }
 
     for (1..(num_def_img + 1)) |img_num| {
+        const t_frame = std.Io.Clock.awake.now(io);
         var interp_def_l = try source_l.loadInterp(allocator, &exec, img_num, conf);
         defer interp_def_l.deinit(allocator);
         var interp_def_r = try source_r.loadInterp(allocator, &exec, img_num, conf);
@@ -1227,7 +1360,23 @@ fn correlate3dCore(
             &ss_grid_l_0,
             conf.save,
         );
+        const frame_ms = @as(
+            f64,
+            @floatFromInt(t_frame.durationTo(std.Io.Clock.awake.now(io)).nanoseconds),
+        ) / 1e6;
+        printFrameSummary(
+            conf.print_level,
+            img_num,
+            num_def_img,
+            &results_def_r,
+            frame_ms,
+        );
     }
 
+    const total_ms = @as(
+        f64,
+        @floatFromInt(t_total_0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds),
+    ) / 1e6;
+    printFooter(conf.print_level, total_ms);
     return out_results;
 }
