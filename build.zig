@@ -57,6 +57,11 @@ pub fn build(b: *std.Build) void {
         "bspline-simd",
         "B-spline SIMD mode: inner or outer",
     ) orelse defaults.bspline_simd;
+    const rg_simd_width_opt = b.option(
+        u32,
+        "rg-simd-width",
+        "SIMD batch width for reliability_simd (2 or 4)",
+    ) orelse defaults.rg_simd_width;
 
     const opts = b.addOptions();
     opts.addOption(buildoptions.Options, "values", .{
@@ -64,6 +69,7 @@ pub fn build(b: *std.Build) void {
         .simd = simd_opt,
         .simd_vector_width = simd_width_opt,
         .bspline_simd = bspline_simd_opt,
+        .rg_simd_width = rg_simd_width_opt,
     });
     const build_options_mod = opts.createModule();
 

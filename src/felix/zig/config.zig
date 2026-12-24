@@ -45,8 +45,16 @@ pub const SeedStrategy = enum {
 pub const CorrStrategy = enum {
     raster,
     raster_simd,
+    raster_repair,
     reliability,
+    reliability_simd,
     fft_multi_win,
+};
+
+pub const OutOfFramePolicy = enum {
+    none,
+    skip_centre,
+    skip_full_subset,
 };
 
 pub const IncrementalCond = enum {
@@ -114,7 +122,7 @@ pub const Config = struct {
     shape_func: ShapeFunc = .affine,
     optimizer: OptimizerKind = .icgn,
     interp_routine: InterpRoutine = .bspline,
-    max_iter: i32 = 40,
+    max_iter: i32 = 24,
     precision: f64 = 0.001,
     threshold: f64 = 0.9,
     num_threads: usize = 0,
@@ -123,6 +131,7 @@ pub const Config = struct {
     epi_distance_threshold: i32 = 2,
     seed_strategy: SeedStrategy = .fft_multi_win,
     corr_strategy: CorrStrategy = .reliability,
+    out_of_frame: OutOfFramePolicy = .skip_centre,
     incremental_cond: IncrementalCond = .off,
     incremental_val: f64 = 1.0,
     fft_precision: FftPrecision = .f32,
@@ -194,7 +203,9 @@ pub fn validateConfig(
         return error.InvalidSubsetStep;
     }
     const is_plain_raster = conf.seed_strategy == .fft_single_win and
-        (conf.corr_strategy == .raster or conf.corr_strategy == .raster_simd);
+        (conf.corr_strategy == .raster or
+            conf.corr_strategy == .raster_simd or
+            conf.corr_strategy == .raster_repair);
     if (is_plain_raster and conf.incremental_cond != .off) {
         return error.UnsupportedIncrementalMethod;
     }
@@ -333,7 +344,7 @@ pub fn snapSeedsToGrid(
     width: usize,
     height: usize,
 ) ConfigError![]SeedPoint {
-    if (conf.corr_strategy != .reliability) {
+    if (conf.corr_strategy != .reliability and conf.corr_strategy != .reliability_simd) {
         const out = try allocator.alloc(SeedPoint, 1);
         out[0] = .{ .x = 0, .y = 0 };
         return out;

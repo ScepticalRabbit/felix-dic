@@ -103,12 +103,15 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
 
     var save_dir: ?[]const u8 = null;
+    var all_solvers = false;
     var args = try init.minimal.args.iterateAllocator(allocator);
     defer args.deinit();
     _ = args.next();
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--save-dir")) {
             if (args.next()) |v| save_dir = v;
+        } else if (std.mem.eql(u8, arg, "--all-solvers")) {
+            all_solvers = true;
         }
     }
 
@@ -121,8 +124,8 @@ pub fn main(init: std.process.Init) !void {
     );
     defer roi.deinit(allocator);
 
-    const seeds = [_]felix.SeedPoint{.{ .x = 1231, .y = 491 }};
-    const threads: usize = 8;
+    const seeds = [_]felix.SeedPoint{.{ .x = 1995, .y = 1950 }};
+    const threads: usize = 6;
 
     const cases = [_]struct { label: []const u8, ref: []const u8, def: []const u8 }{
         .{
@@ -156,6 +159,32 @@ pub fn main(init: std.process.Init) !void {
     };
 
     for (cases) |tc| {
+        if (all_solvers) {
+            try runCase(
+                allocator,
+                io,
+                tc.label,
+                tc.ref,
+                tc.def,
+                roi.mask,
+                &seeds,
+                .raster,
+                threads,
+                save_dir,
+            );
+            try runCase(
+                allocator,
+                io,
+                tc.label,
+                tc.ref,
+                tc.def,
+                roi.mask,
+                &seeds,
+                .raster_simd,
+                threads,
+                save_dir,
+            );
+        }
         try runCase(
             allocator,
             io,
@@ -164,19 +193,7 @@ pub fn main(init: std.process.Init) !void {
             tc.def,
             roi.mask,
             &seeds,
-            .raster,
-            threads,
-            save_dir,
-        );
-        try runCase(
-            allocator,
-            io,
-            tc.label,
-            tc.ref,
-            tc.def,
-            roi.mask,
-            &seeds,
-            .raster_simd,
+            .raster_repair,
             threads,
             save_dir,
         );

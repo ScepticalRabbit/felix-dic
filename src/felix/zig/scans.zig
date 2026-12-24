@@ -34,6 +34,28 @@ pub const ScanError = error{
     OutOfMemory,
 };
 
+inline fn isOutOfFrame(
+    policy: config.OutOfFramePolicy,
+    cx: f64,
+    cy: f64,
+    init_u: f64,
+    init_v: f64,
+    half_x: f64,
+    half_y: f64,
+    img_w: f64,
+    img_h: f64,
+) bool {
+    const px = cx + init_u;
+    const py = cy + init_v;
+    return switch (policy) {
+        .none => false,
+        .skip_centre => px < 0.0 or px > (img_w - 1.0) or
+            py < 0.0 or py > (img_h - 1.0),
+        .skip_full_subset => px < half_x or px > (img_w - 1.0 - half_x) or
+            py < half_y or py > (img_h - 1.0 - half_y),
+    };
+}
+
 pub fn runRaster(
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
@@ -70,7 +92,7 @@ pub fn runRaster(
                 ctx.conf.optimizer,
                 ctx.conf.shape_func,
                 ctx.conf.corr_crit,
-                ctx.conf.max_iter,
+                @min(ctx.conf.max_iter, 15),
                 ctx.conf.precision,
                 ctx.conf.threshold,
                 size_x * size_y,
@@ -208,12 +230,17 @@ pub fn runMultiwindowRasterScalar(
                 ctx.conf.optimizer,
                 ctx.conf.shape_func,
                 ctx.conf.corr_crit,
-                ctx.conf.max_iter,
+                @min(ctx.conf.max_iter, 15),
                 ctx.conf.precision,
                 ctx.conf.threshold,
                 size_x * size_y,
             ) catch return;
             defer opt.deinit(ctx.allocator);
+
+            const img_w: f64 = @floatFromInt(ctx.interp_def.pxHori());
+            const img_h: f64 = @floatFromInt(ctx.interp_def.pxVert());
+            const half_x: f64 = @floatFromInt(@divTrunc(ss_grid.size_x, 2));
+            const half_y: f64 = @floatFromInt(@divTrunc(ss_grid.size_y, 2));
 
             for (start_idx..end_idx) |ss| {
                 var res = optimizer_mod.OptResult{};
@@ -223,10 +250,26 @@ pub fn runMultiwindowRasterScalar(
                 }
                 const cx = ss_grid.coords[2 * ss];
                 const cy = ss_grid.coords[2 * ss + 1];
+                const init_u = ctx.finest.u[ss];
+                const init_v = ctx.finest.v[ss];
+                if (isOutOfFrame(
+                    ctx.conf.out_of_frame,
+                    cx,
+                    cy,
+                    init_u,
+                    init_v,
+                    half_x,
+                    half_y,
+                    img_w,
+                    img_h,
+                )) {
+                    ctx.results_def.setSubset(res, ss);
+                    continue;
+                }
                 ss_ref.fillFromCentreCoords(cx, cy, ctx.interp_ref);
                 ss_ref.shiftToLocalCoordinates(cx, cy);
                 opt.resetParams();
-                opt.setRigidDisplacement(ctx.finest.u[ss], ctx.finest.v[ss]);
+                opt.setRigidDisplacement(init_u, init_v);
 
                 if (ss_ref.sum != 0.0) {
                     res = opt.solve(
@@ -300,7 +343,7 @@ pub fn runMultiwindowRasterSimd(
                 ctx.allocator,
                 ctx.conf.shape_func,
                 ctx.conf.corr_crit,
-                ctx.conf.max_iter,
+                @min(ctx.conf.max_iter, 15),
                 ctx.conf.precision,
                 ctx.conf.threshold,
                 size_x,
@@ -315,15 +358,37 @@ pub fn runMultiwindowRasterSimd(
             var v0_arr: [S]f64 = undefined;
             var count: usize = 0;
 
+            const img_w: f64 = @floatFromInt(ctx.interp_def.pxHori());
+            const img_h: f64 = @floatFromInt(ctx.interp_def.pxVert());
+            const half_x: f64 = @floatFromInt(@divTrunc(ctx.finest.grid.size_x, 2));
+            const half_y: f64 = @floatFromInt(@divTrunc(ctx.finest.grid.size_y, 2));
+
             for (start_idx..end_idx) |ss| {
                 if (!ctx.finest.grid.active_ss[ss]) {
                     continue;
                 }
+                const cx = ctx.finest.grid.coords[2 * ss];
+                const cy = ctx.finest.grid.coords[2 * ss + 1];
+                const init_u = ctx.finest.u[ss];
+                const init_v = ctx.finest.v[ss];
+                if (isOutOfFrame(
+                    ctx.conf.out_of_frame,
+                    cx,
+                    cy,
+                    init_u,
+                    init_v,
+                    half_x,
+                    half_y,
+                    img_w,
+                    img_h,
+                )) {
+                    continue;
+                }
                 batch_idx[count] = ss;
-                cx_arr[count] = ctx.finest.grid.coords[2 * ss];
-                cy_arr[count] = ctx.finest.grid.coords[2 * ss + 1];
-                u0_arr[count] = ctx.finest.u[ss];
-                v0_arr[count] = ctx.finest.v[ss];
+                cx_arr[count] = cx;
+                cy_arr[count] = cy;
+                u0_arr[count] = init_u;
+                v0_arr[count] = init_v;
                 count += 1;
 
                 if (count == S) {
@@ -382,6 +447,229 @@ pub fn runMultiwindowRasterSimd(
         .results_def = results_def,
     };
     try exec.runStaticRange(&ctx, Ctx.run, num_ss);
+}
+
+pub fn runMultiwindowRasterRepair(
+    allocator: std.mem.Allocator,
+    exec: *parachunkexec.ParaChunkExecutor,
+    interp_ref: *const interp_mod.Interpolator,
+    interp_def: *const interp_mod.Interpolator,
+    pyramid: *multiwindow_mod.MultiwindowPyramid,
+    conf: config.Config,
+    results_ref: *const results_mod.ResultArrays,
+    results_def: *results_mod.ResultArrays,
+) !void {
+    // Pass 0: fast 15-iteration SIMD raster pass over all active subsets.
+    try runMultiwindowRasterSimd(
+        allocator,
+        exec,
+        interp_ref,
+        interp_def,
+        pyramid,
+        conf,
+        results_ref,
+        results_def,
+    );
+
+    const finest = pyramid.back();
+    const ss_grid = &finest.grid;
+    const num_ss = ss_grid.num;
+    if (num_ss == 0) {
+        return;
+    }
+
+    const RepairItem = struct {
+        ss_idx: usize,
+        seed_nb: usize,
+    };
+
+    const wave = try allocator.alloc(RepairItem, num_ss);
+    defer allocator.free(wave);
+    const recovered_flags = try allocator.alloc(u8, num_ss);
+    defer allocator.free(recovered_flags);
+    const tried_mask = try allocator.alloc(bool, num_ss);
+    defer allocator.free(tried_mask);
+    @memset(tried_mask, false);
+
+    const img_w: f64 = @floatFromInt(interp_def.pxHori());
+    const img_h: f64 = @floatFromInt(interp_def.pxVert());
+    const half_x: f64 = @floatFromInt(@divTrunc(ss_grid.size_x, 2));
+    const half_y: f64 = @floatFromInt(@divTrunc(ss_grid.size_y, 2));
+
+    const S = buildconfig.S;
+    const num_params = conf.shape_func.numParams();
+
+    const Ctx = struct {
+        allocator: std.mem.Allocator,
+        interp_ref: *const interp_mod.Interpolator,
+        interp_def: *const interp_mod.Interpolator,
+        ss_grid: *const subset_mod.SubsetGrid,
+        conf: config.Config,
+        num_params: usize,
+        wave: []const RepairItem,
+        results_ref: *const results_mod.ResultArrays,
+        results_def: *results_mod.ResultArrays,
+        recovered_flags: []u8,
+
+        fn run(ctx_ptr: *anyopaque, _: usize, start_idx: usize, end_idx: usize) void {
+            const ctx: *@This() = @ptrCast(@alignCast(ctx_ptr));
+            const size_x: usize = @intCast(ctx.ss_grid.size_x);
+            const size_y: usize = @intCast(ctx.ss_grid.size_y);
+            var opt_simd = optimizer_simd.OptimizerSimd.init(
+                ctx.allocator,
+                ctx.conf.shape_func,
+                ctx.conf.corr_crit,
+                ctx.conf.max_iter,
+                ctx.conf.precision,
+                ctx.conf.threshold,
+                size_x,
+                size_y,
+            ) catch return;
+            defer opt_simd.deinit(ctx.allocator);
+
+            var batch_ss: [S]usize = undefined;
+            var cx_arr: [S]f64 = undefined;
+            var cy_arr: [S]f64 = undefined;
+            var init_p: [S][optimizer_mod.MAX_PARAMS]f64 = undefined;
+            var count: usize = 0;
+
+            for (start_idx..end_idx) |wi| {
+                const item = ctx.wave[wi];
+                const ss = item.ss_idx;
+                const nb = item.seed_nb;
+                batch_ss[count] = ss;
+                cx_arr[count] = ctx.ss_grid.coords[2 * ss];
+                cy_arr[count] = ctx.ss_grid.coords[2 * ss + 1];
+                init_p[count] = @splat(0.0);
+                const nb_off = nb * ctx.num_params;
+                for (0..ctx.num_params) |kk| {
+                    init_p[count][kk] = ctx.results_def.p[nb_off + kk];
+                }
+                init_p[count][0] = ctx.results_def.u[nb] - ctx.results_ref.u[nb];
+                init_p[count][1] = ctx.results_def.v[nb] - ctx.results_ref.v[nb];
+                count += 1;
+
+                if (count == S) {
+                    const batch_res = opt_simd.solveBatchWithParams(
+                        cx_arr,
+                        cy_arr,
+                        init_p,
+                        ctx.interp_ref,
+                        ctx.interp_def,
+                    );
+                    for (0..S) |ll| {
+                        var r = batch_res[ll];
+                        const s_id = batch_ss[ll];
+                        if (r.valid_match) {
+                            r.u += ctx.results_ref.u[s_id];
+                            r.v += ctx.results_ref.v[s_id];
+                            ctx.results_def.setSubset(r, s_id);
+                            ctx.recovered_flags[s_id] = 1;
+                        }
+                    }
+                    count = 0;
+                }
+            }
+
+            if (count > 0) {
+                for (count..S) |ll| {
+                    cx_arr[ll] = cx_arr[0];
+                    cy_arr[ll] = cy_arr[0];
+                    init_p[ll] = init_p[0];
+                }
+                const batch_res = opt_simd.solveBatchWithParams(
+                    cx_arr,
+                    cy_arr,
+                    init_p,
+                    ctx.interp_ref,
+                    ctx.interp_def,
+                );
+                for (0..count) |ll| {
+                    var r = batch_res[ll];
+                    const s_id = batch_ss[ll];
+                    if (r.valid_match) {
+                        r.u += ctx.results_ref.u[s_id];
+                        r.v += ctx.results_ref.v[s_id];
+                        ctx.results_def.setSubset(r, s_id);
+                        ctx.recovered_flags[s_id] = 1;
+                    }
+                }
+            }
+        }
+    };
+
+    // Wavefront repair: grow outward from converged subsets using best-cost 4-neighbour.
+    while (true) {
+        var wave_len: usize = 0;
+        for (0..num_ss) |ss| {
+            if (!ss_grid.active_ss[ss] or results_def.valid_match[ss] or tried_mask[ss]) {
+                continue;
+            }
+            const nc = ss_grid.neigh_count[ss];
+            var best_nb: ?usize = null;
+            var best_cost: f64 = -std.math.inf(f64);
+            for (0..nc) |ni| {
+                const nb: usize = @intCast(ss_grid.neigh[ss][ni]);
+                if (results_def.valid_match[nb]) {
+                    const c = results_def.cost[nb];
+                    if (best_nb == null or c > best_cost) {
+                        best_cost = c;
+                        best_nb = nb;
+                    }
+                }
+            }
+            if (best_nb) |nb| {
+                const init_u = results_def.u[nb] - results_ref.u[nb];
+                const init_v = results_def.v[nb] - results_ref.v[nb];
+                if (isOutOfFrame(
+                    conf.out_of_frame,
+                    ss_grid.coords[2 * ss],
+                    ss_grid.coords[2 * ss + 1],
+                    init_u,
+                    init_v,
+                    half_x,
+                    half_y,
+                    img_w,
+                    img_h,
+                )) {
+                    tried_mask[ss] = true;
+                    continue;
+                }
+                tried_mask[ss] = true;
+                wave[wave_len] = .{ .ss_idx = ss, .seed_nb = nb };
+                wave_len += 1;
+            }
+        }
+
+        if (wave_len == 0) {
+            break;
+        }
+
+        @memset(recovered_flags, 0);
+        var ctx = Ctx{
+            .allocator = allocator,
+            .interp_ref = interp_ref,
+            .interp_def = interp_def,
+            .ss_grid = ss_grid,
+            .conf = conf,
+            .num_params = num_params,
+            .wave = wave[0..wave_len],
+            .results_ref = results_ref,
+            .results_def = results_def,
+            .recovered_flags = recovered_flags,
+        };
+        try exec.runStaticRange(&ctx, Ctx.run, wave_len);
+
+        var recovered: usize = 0;
+        for (wave[0..wave_len]) |item| {
+            if (recovered_flags[item.ss_idx] != 0) {
+                recovered += 1;
+            }
+        }
+        if (recovered == 0) {
+            break;
+        }
+    }
 }
 
 pub fn runMultiwindowOnly(
@@ -500,6 +788,11 @@ fn rgWorkerTask(
     ) catch return;
     defer opt.deinit(allocator);
 
+    const img_w: f64 = @floatFromInt(interp_def.pxHori());
+    const img_h: f64 = @floatFromInt(interp_def.pxVert());
+    const half_x: f64 = @floatFromInt(@divTrunc(ss_grid.size_x, 2));
+    const half_y: f64 = @floatFromInt(@divTrunc(ss_grid.size_y, 2));
+
     var temp_neigh: [4]rg_mod.RgPoint = undefined;
 
     while (queue.pop(io)) |current| {
@@ -531,12 +824,32 @@ fn rgWorkerTask(
                     ss_grid.neighborsOf(nidx),
                     current.idx,
                 );
-                if (ss_ref.sum != 0.0) {
+                if (ss_ref.sum != 0.0 and !isOutOfFrame(
+                    conf.out_of_frame,
+                    cx,
+                    cy,
+                    opt.params[0],
+                    opt.params[1],
+                    half_x,
+                    half_y,
+                    img_w,
+                    img_h,
+                )) {
                     nres = opt.solve(cx, cy, &ss_ref, &ss_def, interp_ref, interp_def, false);
                 }
             } else if (fft_u != null and fft_v != null) {
                 opt.copyParamsFromFft(nidx, fft_u.?, fft_v.?);
-                if (ss_ref.sum != 0.0) {
+                if (ss_ref.sum != 0.0 and !isOutOfFrame(
+                    conf.out_of_frame,
+                    cx,
+                    cy,
+                    opt.params[0],
+                    opt.params[1],
+                    half_x,
+                    half_y,
+                    img_w,
+                    img_h,
+                )) {
                     nres = opt.solve(cx, cy, &ss_ref, &ss_def, interp_ref, interp_def, false);
                 }
             }

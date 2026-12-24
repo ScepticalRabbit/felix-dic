@@ -22,7 +22,7 @@ CASES = (
     ("tension_shear_stresshigh_grad_noise",
      "tension_shear_stresshigh_2d_disptruth"),
 )
-STRATEGIES = ("raster", "raster_simd", "reliability")
+STRATEGIES = ("raster_repair", "reliability")
 
 CSV_FIELDS = (
     "case",

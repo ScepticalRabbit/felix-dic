@@ -360,7 +360,9 @@ fn correlate2dCore(
                 &results_def_l,
             );
         } else if (conf.corr_strategy == .fft_multi_win or
-            ((conf.corr_strategy == .raster or conf.corr_strategy == .raster_simd) and
+            ((conf.corr_strategy == .raster or
+                conf.corr_strategy == .raster_simd or
+                conf.corr_strategy == .raster_repair) and
                 conf.seed_strategy == .fft_multi_win))
         {
             if (shouldUpdateRef(
@@ -411,6 +413,17 @@ fn correlate2dCore(
             results_def_l.reset();
             if (conf.corr_strategy == .fft_multi_win) {
                 try scans.runMultiwindowOnly(
+                    allocator,
+                    &exec,
+                    &interp_ref_l,
+                    &interp_def_l,
+                    &pyramid,
+                    conf,
+                    &results_ref_l,
+                    &results_def_l,
+                );
+            } else if (conf.corr_strategy == .raster_repair) {
+                try scans.runMultiwindowRasterRepair(
                     allocator,
                     &exec,
                     &interp_ref_l,

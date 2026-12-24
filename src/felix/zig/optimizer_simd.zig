@@ -114,13 +114,34 @@ pub const OptimizerSimd = struct {
         interp_ref: *const interp_mod.Interpolator,
         interp_def: *const interp_mod.Interpolator,
     ) [S]optimizer_mod.OptResult {
+        var init_p: [S][optimizer_mod.MAX_PARAMS]f64 = @splat(@splat(0.0));
+        for (0..S) |ll| {
+            init_p[ll][0] = u0_arr[ll];
+            init_p[ll][1] = v0_arr[ll];
+        }
+        return self.solveBatchWithParams(
+            cx_arr,
+            cy_arr,
+            init_p,
+            interp_ref,
+            interp_def,
+        );
+    }
+
+    pub fn solveBatchWithParams(
+        self: *OptimizerSimd,
+        cx_arr: [S]f64,
+        cy_arr: [S]f64,
+        init_p: [S][optimizer_mod.MAX_PARAMS]f64,
+        interp_ref: *const interp_mod.Interpolator,
+        interp_def: *const interp_mod.Interpolator,
+    ) [S]optimizer_mod.OptResult {
         return switch (self.shape_func) {
             .rigid => self.solveBatchShape(
                 .rigid,
                 cx_arr,
                 cy_arr,
-                u0_arr,
-                v0_arr,
+                init_p,
                 interp_ref,
                 interp_def,
             ),
@@ -128,8 +149,7 @@ pub const OptimizerSimd = struct {
                 .affine,
                 cx_arr,
                 cy_arr,
-                u0_arr,
-                v0_arr,
+                init_p,
                 interp_ref,
                 interp_def,
             ),
@@ -137,11 +157,94 @@ pub const OptimizerSimd = struct {
                 .quad,
                 cx_arr,
                 cy_arr,
-                u0_arr,
-                v0_arr,
+                init_p,
                 interp_ref,
                 interp_def,
             ),
+        };
+    }
+
+    inline fn warpScalar(
+        comptime SHAPE: config.ShapeFunc,
+        lx: f64,
+        ly: f64,
+        p: []const f64,
+    ) [2]f64 {
+        if (comptime SHAPE == .rigid) {
+            return .{ lx + p[0], ly + p[1] };
+        } else if (comptime SHAPE == .affine) {
+            return .{
+                lx + p[0] + p[2] * lx + p[3] * ly,
+                ly + p[1] + p[4] * lx + p[5] * ly,
+            };
+        } else {
+            const lx2 = lx * lx;
+            const ly2 = ly * ly;
+            const lxy = lx * ly;
+            return .{
+                lx + p[0] + p[2] * lx + p[3] * ly + p[6] * lx2 + p[7] * lxy + p[8] * ly2,
+                ly + p[1] + p[4] * lx + p[5] * ly + p[9] * lx2 + p[10] * lxy + p[11] * ly2,
+            };
+        }
+    }
+
+    fn evalLaneCost(
+        self: *const OptimizerSimd,
+        comptime SHAPE: config.ShapeFunc,
+        ll: usize,
+        cx: f64,
+        cy: f64,
+        f_mean_l: f64,
+        f_var_l: f64,
+        f_norm_l: f64,
+        p_arr: []const f64,
+        interp_def: *const interp_mod.Interpolator,
+    ) f64 {
+        const num_px = self.num_px;
+        var g_sum: f64 = 0.0;
+        var g_sq_sum: f64 = 0.0;
+        for (0..num_px) |pp| {
+            const lx = self.local_x[pp];
+            const ly = self.local_y[pp];
+            const wp = warpScalar(SHAPE, lx, ly, p_arr);
+            const g_val = interp_def.eval(cx + wp[0], cy + wp[1]);
+            g_sum += g_val;
+            g_sq_sum += g_val * g_val;
+        }
+        const n_f = @as(f64, @floatFromInt(num_px));
+        const g_mean: f64 = switch (self.corr_crit) {
+            .znssd => g_sum / n_f,
+            .nssd, .ssd => 0.0,
+        };
+        const g_var: f64 = switch (self.corr_crit) {
+            .znssd => @max(g_sq_sum - g_sum * g_mean, 0.0),
+            .nssd => @max(g_sq_sum, 0.0),
+            .ssd => 1.0,
+        };
+        const g_norm: f64 = switch (self.corr_crit) {
+            .znssd, .nssd => @sqrt(g_var),
+            .ssd => 1.0,
+        };
+        if (self.corr_crit != .ssd and g_norm <= 1e-15) {
+            return std.math.nan(f64);
+        }
+        const ratio: f64 = switch (self.corr_crit) {
+            .znssd, .nssd => f_norm_l / g_norm,
+            .ssd => 1.0,
+        };
+        var ssd: f64 = 0.0;
+        for (0..num_px) |pp| {
+            const lx = self.local_x[pp];
+            const ly = self.local_y[pp];
+            const wp = warpScalar(SHAPE, lx, ly, p_arr);
+            const g_val = interp_def.eval(cx + wp[0], cy + wp[1]);
+            const f_lanes: [S]f64 = self.f_vals[pp];
+            const r = (f_lanes[ll] - f_mean_l) - ratio * (g_val - g_mean);
+            ssd += r * r;
+        }
+        return switch (self.corr_crit) {
+            .znssd, .nssd => 1.0 - 0.5 * (ssd / @max(f_var_l, 1e-15)),
+            .ssd => ssd,
         };
     }
 
@@ -150,8 +253,7 @@ pub const OptimizerSimd = struct {
         comptime SHAPE: config.ShapeFunc,
         cx_arr: [S]f64,
         cy_arr: [S]f64,
-        u0_arr: [S]f64,
-        v0_arr: [S]f64,
+        init_p: [S][optimizer_mod.MAX_PARAMS]f64,
         interp_ref: *const interp_mod.Interpolator,
         interp_def: *const interp_mod.Interpolator,
     ) [S]optimizer_mod.OptResult {
@@ -278,8 +380,17 @@ pub const OptimizerSimd = struct {
 
         // 4. Initialize parameters p[N] in VecSF.
         var p_vec: [N]VecSF = @splat(zero);
-        p_vec[0] = u0_arr;
-        p_vec[1] = v0_arr;
+        inline for (0..N) |kk| {
+            var lane_vals: [S]f64 = undefined;
+            inline for (0..S) |ll| {
+                lane_vals[ll] = init_p[ll][kk];
+            }
+            p_vec[kk] = lane_vals;
+        }
+
+        const f_mean_lanes: [S]f64 = f_mean;
+        const f_var_lanes: [S]f64 = f_var;
+        const f_norm_lanes: [S]f64 = f_norm;
 
         var iters: [S]i32 = @splat(0);
         var conv_arr: [S]bool = @splat(false);
@@ -287,6 +398,9 @@ pub const OptimizerSimd = struct {
         var last_xtol: [S]f64 = @splat(0.0);
         var last_ftol: [S]f64 = @splat(0.0);
         var prev_cost: [S]f64 = @splat(0.0);
+        var has_prev: [S]bool = @splat(false);
+        var prev_p: [S][N]f64 = undefined;
+        var prev_dp: [S][N]f64 = undefined;
 
         const max_iter: usize = @intCast(self.max_iter);
         for (0..max_iter) |iter| {
@@ -368,7 +482,7 @@ pub const OptimizerSimd = struct {
                     @as(VecSF, @splat(0.5)) * (ssd_v / @max(f_var, eps)),
                 .ssd => ssd_v,
             };
-            const cost_lanes: [S]f64 = cost_v;
+            var cost_lanes: [S]f64 = cost_v;
             const g_norm_lanes: [S]f64 = g_norm;
 
             // Solve H * dp = -grad and compose inverse per active lane.
@@ -381,6 +495,76 @@ pub const OptimizerSimd = struct {
 
             for (0..S) |ll| {
                 if (!active_arr[ll]) continue;
+
+                // Check convergence first so tiny FP jitter at the minimum
+                // never triggers scalar backtracking.
+                if (has_prev[ll]) {
+                    const ftol = @abs(cost_lanes[ll] - prev_cost[ll]) /
+                        (@abs(prev_cost[ll]) + 1e-10);
+                    last_ftol[ll] = ftol;
+                    if (std.math.isFinite(cost_lanes[ll]) and
+                        last_xtol[ll] < self.precision and
+                        ftol < self.precision)
+                    {
+                        final_cost[ll] = cost_lanes[ll];
+                        conv_arr[ll] = true;
+                        active_arr[ll] = false;
+                        continue;
+                    }
+
+                    const worsened = if (self.corr_crit == .ssd)
+                        (!std.math.isFinite(cost_lanes[ll]) or
+                            cost_lanes[ll] > prev_cost[ll] + 1e-12)
+                    else
+                        (!std.math.isFinite(cost_lanes[ll]) or
+                            cost_lanes[ll] < prev_cost[ll] - 1e-12);
+
+                    if (worsened) {
+                        var scaled_dp = prev_dp[ll];
+                        var trial_p: [N]f64 = undefined;
+                        var best_p = prev_p[ll];
+                        var best_cost = prev_cost[ll];
+                        var bt: usize = 0;
+                        while (bt < 8) : (bt += 1) {
+                            inline for (0..N) |kk| {
+                                scaled_dp[kk] *= 0.5;
+                            }
+                            shapefunc.composeInverse(SHAPE, &prev_p[ll], &scaled_dp, &trial_p);
+                            const tc = self.evalLaneCost(
+                                SHAPE,
+                                ll,
+                                cx_arr[ll],
+                                cy_arr[ll],
+                                f_mean_lanes[ll],
+                                f_var_lanes[ll],
+                                f_norm_lanes[ll],
+                                &trial_p,
+                                interp_def,
+                            );
+                            const improved = if (self.corr_crit == .ssd)
+                                (std.math.isFinite(tc) and tc <= prev_cost[ll])
+                            else
+                                (std.math.isFinite(tc) and tc >= prev_cost[ll]);
+                            if (improved) {
+                                best_p = trial_p;
+                                best_cost = tc;
+                                break;
+                            }
+                        }
+                        inline for (0..N) |kk| {
+                            p_lanes[kk][ll] = best_p[kk];
+                        }
+                        cost_lanes[ll] = best_cost;
+                        final_cost[ll] = best_cost;
+                        prev_cost[ll] = best_cost;
+                        if (bt == 8) {
+                            conv_arr[ll] = true;
+                            active_arr[ll] = false;
+                        }
+                        continue;
+                    }
+                }
+
                 iters[ll] = @intCast(iter + 1);
                 final_cost[ll] = cost_lanes[ll];
                 if (self.corr_crit != .ssd and g_norm_lanes[ll] <= 1e-15) {
@@ -417,8 +601,8 @@ pub const OptimizerSimd = struct {
                 }
                 const dp_norm = @sqrt(dp_sq);
                 last_xtol[ll] = dp_norm;
-                last_ftol[ll] = @abs(cost_lanes[ll] - prev_cost[ll]);
                 prev_cost[ll] = cost_lanes[ll];
+                has_prev[ll] = true;
 
                 if (!std.math.isFinite(dp_norm)) {
                     active_arr[ll] = false;
@@ -430,14 +614,11 @@ pub const OptimizerSimd = struct {
                 inline for (0..N) |kk| {
                     cur_p[kk] = p_lanes[kk][ll];
                 }
+                prev_p[ll] = cur_p;
+                prev_dp[ll] = dp_arr;
                 shapefunc.composeInverse(SHAPE, &cur_p, &dp_arr, &next_p);
                 inline for (0..N) |kk| {
                     p_lanes[kk][ll] = next_p[kk];
-                }
-
-                if (dp_norm < self.precision) {
-                    conv_arr[ll] = true;
-                    active_arr[ll] = false;
                 }
             }
 

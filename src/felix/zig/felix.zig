@@ -44,6 +44,7 @@ pub const IncrementalCond = config.IncrementalCond;
 pub const InterpRoutine = config.InterpRoutine;
 pub const MultiwindowParams = config.MultiwindowParams;
 pub const OptimizerKind = config.OptimizerKind;
+pub const OutOfFramePolicy = config.OutOfFramePolicy;
 pub const SaveConfig = config.SaveConfig;
 pub const SeedPoint = config.SeedPoint;
 pub const SeedStrategy = config.SeedStrategy;
