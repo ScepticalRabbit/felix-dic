@@ -35,9 +35,27 @@ def write_calib_file(
     cx = 0.5 * pixels_num[0]
     cy = 0.5 * pixels_num[1]
     # Relative translation from cam0 to cam1 in camera-0 coordinates (mm).
-    tx = float(cam1_pos[0]) - float(cam0_pos[0])
-    ty = float(cam1_pos[1]) - float(cam0_pos[1])
-    tz = float(cam1_pos[2]) - float(cam0_pos[2])
+    # OpenCV / pyvale extrinsics: X_cam1 = R * X_cam0 + t.
+    # In cam0 coordinates (X right, Y down, Z forward = -Z_world):
+    c1_in_cam0 = np.array(
+        [
+            float(cam1_pos[0]) - float(cam0_pos[0]),
+            -(float(cam1_pos[1]) - float(cam0_pos[1])),
+            -(float(cam1_pos[2]) - float(cam0_pos[2])),
+        ],
+        dtype=np.float64,
+    )
+    phi = np.deg2rad(stereo_angle_deg)
+    rot_y = np.array(
+        [
+            [np.cos(phi), 0.0, np.sin(phi)],
+            [0.0, 1.0, 0.0],
+            [-np.sin(phi), 0.0, np.cos(phi)],
+        ],
+        dtype=np.float64,
+    )
+    t_vec = -rot_y @ c1_in_cam0
+    tx, ty, tz = float(t_vec[0]), float(t_vec[1]), float(t_vec[2])
 
     lines = [
         f"cam0_fx_px,{fx:.12f}",
@@ -108,6 +126,14 @@ def render_case(
     target_z = float(np.max(planar_z_vals))
     front_mask = is_planar_z & (np.abs(np.mean(face_z, axis=1) - target_z) < 1e-4)
     front_connect = np.ascontiguousarray(surf.connect[front_mask])
+    # Ensure outward normal faces +z (towards cam0) so Riley does not backface-cull.
+    p0 = surf.coords[front_connect[0, 0]]
+    p1 = surf.coords[front_connect[0, 1]]
+    p2 = surf.coords[front_connect[0, 2]]
+    if np.cross(p1 - p0, p2 - p0)[2] < 0.0:
+        front_connect = np.ascontiguousarray(
+            front_connect[:, [0, 3, 2, 1, 7, 6, 5, 4]]
+        )
 
     y_max = float(np.max(sim.coords[:, 1]))
     top_mask = sim.coords[:, 1] > (y_max - 1e-3)

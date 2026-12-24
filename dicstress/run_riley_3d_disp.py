@@ -50,6 +50,13 @@ def render_disptruth_3d(
     target_z = float(np.max(planar_z_vals))
     front_mask = is_planar_z & (np.abs(np.mean(face_z, axis=1) - target_z) < 1e-4)
     front_connect = np.ascontiguousarray(surf.connect[front_mask])
+    p0 = surf.coords[front_connect[0, 0]]
+    p1 = surf.coords[front_connect[0, 1]]
+    p2 = surf.coords[front_connect[0, 2]]
+    if np.cross(p1 - p0, p2 - p0)[2] < 0.0:
+        front_connect = np.ascontiguousarray(
+            front_connect[:, [0, 3, 2, 1, 7, 6, 5, 4]]
+        )
 
     y_max = float(np.max(sim.coords[:, 1]))
     top_mask = sim.coords[:, 1] > (y_max - 1e-3)

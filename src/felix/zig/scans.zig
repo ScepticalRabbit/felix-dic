@@ -198,8 +198,28 @@ pub fn runMultiwindowRasterScalar(
         interp_def,
         conf.fft_precision,
     );
+    try runFinestRasterScalar(
+        allocator,
+        exec,
+        interp_ref,
+        interp_def,
+        pyramid.back(),
+        conf,
+        results_ref,
+        results_def,
+    );
+}
 
-    const finest = pyramid.back();
+pub fn runFinestRasterScalar(
+    allocator: std.mem.Allocator,
+    exec: *parachunkexec.ParaChunkExecutor,
+    interp_ref: *const interp_mod.Interpolator,
+    interp_def: *const interp_mod.Interpolator,
+    finest: *const multiwindow_mod.WindowLevel,
+    conf: config.Config,
+    results_ref: *const results_mod.ResultArrays,
+    results_def: *results_mod.ResultArrays,
+) !void {
     const num_ss = finest.grid.num;
     if (num_ss == 0) {
         return;
@@ -318,8 +338,28 @@ pub fn runMultiwindowRasterSimd(
         interp_def,
         conf.fft_precision,
     );
+    try runFinestRasterSimd(
+        allocator,
+        exec,
+        interp_ref,
+        interp_def,
+        pyramid.back(),
+        conf,
+        results_ref,
+        results_def,
+    );
+}
 
-    const finest = pyramid.back();
+pub fn runFinestRasterSimd(
+    allocator: std.mem.Allocator,
+    exec: *parachunkexec.ParaChunkExecutor,
+    interp_ref: *const interp_mod.Interpolator,
+    interp_def: *const interp_mod.Interpolator,
+    finest: *const multiwindow_mod.WindowLevel,
+    conf: config.Config,
+    results_ref: *const results_mod.ResultArrays,
+    results_def: *results_mod.ResultArrays,
+) !void {
     const num_ss = finest.grid.num;
     if (num_ss == 0) {
         return;
@@ -459,19 +499,47 @@ pub fn runMultiwindowRasterRepair(
     results_ref: *const results_mod.ResultArrays,
     results_def: *results_mod.ResultArrays,
 ) !void {
-    // Pass 0: fast 15-iteration SIMD raster pass over all active subsets.
-    try runMultiwindowRasterSimd(
+    try pyramid.calcRigidDisplacements(
         allocator,
         exec,
         interp_ref,
         interp_def,
-        pyramid,
+        conf.fft_precision,
+    );
+    try runFinestRasterRepair(
+        allocator,
+        exec,
+        interp_ref,
+        interp_def,
+        pyramid.back(),
+        conf,
+        results_ref,
+        results_def,
+    );
+}
+
+pub fn runFinestRasterRepair(
+    allocator: std.mem.Allocator,
+    exec: *parachunkexec.ParaChunkExecutor,
+    interp_ref: *const interp_mod.Interpolator,
+    interp_def: *const interp_mod.Interpolator,
+    finest: *const multiwindow_mod.WindowLevel,
+    conf: config.Config,
+    results_ref: *const results_mod.ResultArrays,
+    results_def: *results_mod.ResultArrays,
+) !void {
+    // Pass 0: fast 15-iteration SIMD raster pass over all active subsets.
+    try runFinestRasterSimd(
+        allocator,
+        exec,
+        interp_ref,
+        interp_def,
+        finest,
         conf,
         results_ref,
         results_def,
     );
 
-    const finest = pyramid.back();
     const ss_grid = &finest.grid;
     const num_ss = ss_grid.num;
     if (num_ss == 0) {

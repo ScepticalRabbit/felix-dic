@@ -761,18 +761,66 @@ fn correlate3dCore(
         var interp_ref_r = try source_r.loadInterp(allocator, &exec, 0, conf);
         defer interp_ref_r.deinit(allocator);
 
-        try scans.runSinglewindowRgStereo(
-            allocator,
-            &exec,
-            &interp_ref_l,
-            &interp_ref_r,
-            &ss_grid_l_0,
-            conf,
-            snapped_seeds,
-            &results_ref_l,
-            .{ .fundamental = stereo_geom.fundamental },
-            &results_ref_r,
-        );
+        switch (conf.stereo_seed_strategy) {
+            .epipolar_fft, .epipolar_then_prev_frame => {
+                const use_simd_rg = conf.corr_strategy != .raster and
+                    conf.corr_strategy != .reliability;
+                if (use_simd_rg) {
+                    try reliability_simd.runSinglewindowRgStereoSimd(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_ref_r,
+                        &ss_grid_l_0,
+                        conf,
+                        snapped_seeds,
+                        &results_ref_l,
+                        .{ .fundamental = stereo_geom.fundamental },
+                        &results_ref_r,
+                    );
+                } else {
+                    try scans.runSinglewindowRgStereo(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_ref_r,
+                        &ss_grid_l_0,
+                        conf,
+                        snapped_seeds,
+                        &results_ref_l,
+                        .{ .fundamental = stereo_geom.fundamental },
+                        &results_ref_r,
+                    );
+                }
+            },
+            .fft_multi_win, .fft_multi_win_then_prev_frame => {
+                if (conf.corr_strategy == .reliability_simd) {
+                    try reliability_simd.runMultiwindowRgSimd(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_ref_r,
+                        &pyramid,
+                        conf,
+                        snapped_seeds,
+                        &results_ref_l,
+                        &results_ref_r,
+                    );
+                } else {
+                    try scans.runMultiwindowRg(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_ref_r,
+                        &pyramid,
+                        conf,
+                        snapped_seeds,
+                        &results_ref_l,
+                        &results_ref_r,
+                    );
+                }
+            },
+        }
 
         try stereo_mod.pixelToWorld(
             &exec,
@@ -999,22 +1047,166 @@ fn correlate3dCore(
                     ),
                     .fft_multi_win => unreachable,
                 }
-                try scans.runSinglewindowRgStereo(
-                    allocator,
-                    &exec,
-                    &interp_ref_l,
-                    &interp_def_r,
-                    &pyramid.back().grid,
-                    conf,
-                    snapped_seeds,
-                    &results_ref_l,
-                    .{
-                        .fundamental = stereo_geom.fundamental,
-                        .temporal_u = results_def_l.u,
-                        .temporal_v = results_def_l.v,
+                switch (conf.stereo_seed_strategy) {
+                    .epipolar_fft => {
+                        const use_simd_rg = conf.corr_strategy != .raster and
+                            conf.corr_strategy != .reliability;
+                        if (use_simd_rg) {
+                            try reliability_simd.runSinglewindowRgStereoSimd(
+                                allocator,
+                                &exec,
+                                &interp_ref_l,
+                                &interp_def_r,
+                                &pyramid.back().grid,
+                                conf,
+                                snapped_seeds,
+                                &results_ref_l,
+                                .{
+                                    .fundamental = stereo_geom.fundamental,
+                                    .temporal_u = results_def_l.u,
+                                    .temporal_v = results_def_l.v,
+                                },
+                                &results_def_r,
+                            );
+                        } else {
+                            try scans.runSinglewindowRgStereo(
+                                allocator,
+                                &exec,
+                                &interp_ref_l,
+                                &interp_def_r,
+                                &pyramid.back().grid,
+                                conf,
+                                snapped_seeds,
+                                &results_ref_l,
+                                .{
+                                    .fundamental = stereo_geom.fundamental,
+                                    .temporal_u = results_def_l.u,
+                                    .temporal_v = results_def_l.v,
+                                },
+                                &results_def_r,
+                            );
+                        }
                     },
-                    &results_def_r,
-                );
+                    .fft_multi_win => {
+                        if (conf.corr_strategy == .reliability_simd) {
+                            try reliability_simd.runMultiwindowRgSimd(
+                                allocator,
+                                &exec,
+                                &interp_ref_l,
+                                &interp_def_r,
+                                &pyramid,
+                                conf,
+                                snapped_seeds,
+                                &results_ref_l,
+                                &results_def_r,
+                            );
+                        } else {
+                            try scans.runMultiwindowRg(
+                                allocator,
+                                &exec,
+                                &interp_ref_l,
+                                &interp_def_r,
+                                &pyramid,
+                                conf,
+                                snapped_seeds,
+                                &results_ref_l,
+                                &results_def_r,
+                            );
+                        }
+                    },
+                    .epipolar_then_prev_frame, .fft_multi_win_then_prev_frame => {
+                        const finest = pyramid.back();
+                        const nss = finest.grid.num;
+                        for (0..nss) |ss| {
+                            const ru = results_ref_r.u[ss];
+                            const rv = results_ref_r.v[ss];
+                            const tu = results_def_l.u[ss];
+                            const tv = results_def_l.v[ss];
+                            if (std.math.isFinite(ru) and std.math.isFinite(rv) and
+                                std.math.isFinite(tu) and std.math.isFinite(tv))
+                            {
+                                finest.u[ss] = ru + tu;
+                                finest.v[ss] = rv + tv;
+                            } else {
+                                finest.u[ss] = 0.0;
+                                finest.v[ss] = 0.0;
+                            }
+                        }
+                        switch (conf.corr_strategy) {
+                            .raster => try scans.runFinestRasterScalar(
+                                allocator,
+                                &exec,
+                                &interp_ref_l,
+                                &interp_def_r,
+                                finest,
+                                conf,
+                                &results_ref_l,
+                                &results_def_r,
+                            ),
+                            .raster_simd => try scans.runFinestRasterSimd(
+                                allocator,
+                                &exec,
+                                &interp_ref_l,
+                                &interp_def_r,
+                                finest,
+                                conf,
+                                &results_ref_l,
+                                &results_def_r,
+                            ),
+                            .raster_repair => try scans.runFinestRasterRepair(
+                                allocator,
+                                &exec,
+                                &interp_ref_l,
+                                &interp_def_r,
+                                finest,
+                                conf,
+                                &results_ref_l,
+                                &results_def_r,
+                            ),
+                            .rast_rel_simd => try reliability_simd.runFinestRastRelSimd(
+                                allocator,
+                                &exec,
+                                &interp_ref_l,
+                                &interp_def_r,
+                                finest,
+                                conf,
+                                &results_ref_l,
+                                &results_def_r,
+                            ),
+                            .reliability => try scans.runSinglewindowRgStereo(
+                                allocator,
+                                &exec,
+                                &interp_ref_l,
+                                &interp_def_r,
+                                &finest.grid,
+                                conf,
+                                snapped_seeds,
+                                &results_ref_l,
+                                .{
+                                    .fundamental = stereo_geom.fundamental,
+                                    .temporal_u = results_def_l.u,
+                                    .temporal_v = results_def_l.v,
+                                },
+                                &results_def_r,
+                            ),
+                            .reliability_simd => try reliability_simd.runWarmStartRgSimd(
+                                allocator,
+                                &exec,
+                                &interp_ref_l,
+                                &interp_def_r,
+                                &finest.grid,
+                                conf,
+                                snapped_seeds,
+                                &results_ref_l,
+                                &results_ref_r,
+                                finest.u,
+                                finest.v,
+                                &results_def_r,
+                            ),
+                            .fft_multi_win => unreachable,
+                        }
+                    },
+                }
                 try stereo_mod.pixelToWorld(
                     &exec,
                     &ss_grid_l_0,

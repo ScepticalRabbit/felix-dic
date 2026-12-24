@@ -17,6 +17,7 @@ const results_mod = @import("results.zig");
 const rg_mod = @import("rg.zig");
 const scans = @import("scans.zig");
 const shapefunc = @import("shapefunc.zig");
+const stereo_mod = @import("stereo.zig");
 const subset_mod = @import("subset.zig");
 
 pub const W: comptime_int = buildconfig.RgSimdWidth;
@@ -1118,6 +1119,306 @@ pub fn runMultiwindowRgSimd(
     try exec.runStaticRange(&ctx, WorkerCtx.run, workers);
 }
 
+pub fn runSinglewindowRgStereoSimd(
+    allocator: std.mem.Allocator,
+    exec: *parachunkexec.ParaChunkExecutor,
+    interp_ref: *const interp_mod.Interpolator,
+    interp_def: *const interp_mod.Interpolator,
+    ss_grid: *const subset_mod.SubsetGrid,
+    conf: config.Config,
+    snapped_seeds: []const config.SeedPoint,
+    results_ref: *const results_mod.ResultArrays,
+    stereo_info: scans.StereoSeedInfo,
+    results_def: *results_mod.ResultArrays,
+) !void {
+    results_def.reset();
+    const num_ss = ss_grid.num;
+    if (num_ss == 0) {
+        return;
+    }
+
+    const computed_mask = try allocator.alloc(std.atomic.Value(u8), num_ss);
+    defer allocator.free(computed_mask);
+    for (computed_mask) |*flag| {
+        flag.* = std.atomic.Value(u8).init(0);
+    }
+
+    const workers = exec.workers_num;
+    var queue = rg_mod.QueueGlobal.init(allocator, workers);
+    defer queue.deinit();
+
+    {
+        const size_x: usize = @intCast(ss_grid.size_x);
+        const size_y: usize = @intCast(ss_grid.size_y);
+        var ss_ref = try subset_mod.Subset(f64, true).init(allocator, size_x, size_y);
+        defer ss_ref.deinit(allocator);
+        var ss_def = try subset_mod.Subset(f64, true).init(allocator, size_x, size_y);
+        defer ss_def.deinit(allocator);
+        var opt = try optimizer_mod.Optimizer.init(
+            allocator,
+            conf.optimizer,
+            conf.shape_func,
+            conf.corr_crit,
+            conf.max_iter,
+            conf.precision,
+            conf.threshold,
+            size_x * size_y,
+        );
+        defer opt.deinit(allocator);
+
+        for (snapped_seeds) |seed| {
+            const grid_x: usize = @intCast(@divTrunc(seed.x, ss_grid.step));
+            const grid_y: usize = @intCast(@divTrunc(seed.y, ss_grid.step));
+            const idx_i = ss_grid.mask[grid_y * ss_grid.num_ss_x + grid_x];
+            if (idx_i < 0) {
+                return scans.ScanError.SeedInactive;
+            }
+            const idx: usize = @intCast(idx_i);
+            if (!ss_grid.active_ss[idx]) {
+                return scans.ScanError.SeedInactive;
+            }
+
+            computed_mask[idx].store(1, .release);
+            const cx = ss_grid.coords[2 * idx];
+            const cy = ss_grid.coords[2 * idx + 1];
+            ss_ref.fillFromCentreCoords(cx, cy, interp_ref);
+            ss_ref.shiftToLocalCoordinates(cx, cy);
+
+            const offset_x = if (stereo_info.temporal_u) |tu| tu[idx] else 0.0;
+            const offset_y = if (stereo_info.temporal_v) |tv| tv[idx] else 0.0;
+            const epi_x: usize = @intCast(2 * conf.epi_search_distance);
+            const epi_y: usize = @intCast(
+                2 * conf.epi_distance_threshold + ss_grid.size_y,
+            );
+            try stereo_mod.getRigidTranslationFromRectifiedFft(
+                allocator,
+                cx,
+                cy,
+                size_x,
+                size_y,
+                epi_x,
+                epi_y,
+                stereo_info.fundamental,
+                interp_ref,
+                interp_def,
+                offset_x,
+                offset_y,
+                opt.params[0..opt.num_params],
+            );
+
+            var seed_res = opt.solve(
+                cx,
+                cy,
+                &ss_ref,
+                &ss_def,
+                interp_ref,
+                interp_def,
+                true,
+            );
+            if (!seed_res.valid_match) {
+                return scans.ScanError.SeedFailedConvergence;
+            }
+            seed_res.u += results_ref.u[idx];
+            seed_res.v += results_ref.v[idx];
+            results_def.setSubset(seed_res, idx);
+            try queue.pushOne(exec.io, .{ .idx = idx, .val = seed_res.cost });
+        }
+    }
+
+    const WorkerCtx = struct {
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        interp_ref: *const interp_mod.Interpolator,
+        interp_def: *const interp_mod.Interpolator,
+        ss_grid: *const subset_mod.SubsetGrid,
+        conf: config.Config,
+        results_ref: *const results_mod.ResultArrays,
+        results_def: *results_mod.ResultArrays,
+        computed_mask: []std.atomic.Value(u8),
+        queue: *rg_mod.QueueGlobal,
+
+        fn run(ctx_ptr: *anyopaque, _: usize, _: usize, _: usize) void {
+            const ctx: *@This() = @ptrCast(@alignCast(ctx_ptr));
+            rgSimdWorker(
+                ctx.allocator,
+                ctx.io,
+                ctx.interp_ref,
+                ctx.interp_def,
+                ctx.ss_grid,
+                ctx.conf,
+                null,
+                null,
+                ctx.results_ref,
+                ctx.results_def,
+                ctx.computed_mask,
+                ctx.queue,
+            );
+        }
+    };
+
+    var ctx = WorkerCtx{
+        .allocator = allocator,
+        .io = exec.io,
+        .interp_ref = interp_ref,
+        .interp_def = interp_def,
+        .ss_grid = ss_grid,
+        .conf = conf,
+        .results_ref = results_ref,
+        .results_def = results_def,
+        .computed_mask = computed_mask,
+        .queue = &queue,
+    };
+    try exec.runStaticRange(&ctx, WorkerCtx.run, workers);
+}
+
+pub fn runWarmStartRgSimd(
+    allocator: std.mem.Allocator,
+    exec: *parachunkexec.ParaChunkExecutor,
+    interp_ref: *const interp_mod.Interpolator,
+    interp_def: *const interp_mod.Interpolator,
+    ss_grid: *const subset_mod.SubsetGrid,
+    conf: config.Config,
+    snapped_seeds: []const config.SeedPoint,
+    results_ref: *const results_mod.ResultArrays,
+    prev_r: *const results_mod.ResultArrays,
+    warm_u: []const f64,
+    warm_v: []const f64,
+    results_def: *results_mod.ResultArrays,
+) !void {
+    results_def.reset();
+    const num_ss = ss_grid.num;
+    if (num_ss == 0) {
+        return;
+    }
+
+    const computed_mask = try allocator.alloc(std.atomic.Value(u8), num_ss);
+    defer allocator.free(computed_mask);
+    for (computed_mask) |*flag| {
+        flag.* = std.atomic.Value(u8).init(0);
+    }
+
+    const workers = exec.workers_num;
+    var queue = rg_mod.QueueGlobal.init(allocator, workers);
+    defer queue.deinit();
+
+    {
+        const size_x: usize = @intCast(ss_grid.size_x);
+        const size_y: usize = @intCast(ss_grid.size_y);
+        var ss_ref = try subset_mod.Subset(f64, true).init(allocator, size_x, size_y);
+        defer ss_ref.deinit(allocator);
+        var ss_def = try subset_mod.Subset(f64, true).init(allocator, size_x, size_y);
+        defer ss_def.deinit(allocator);
+        var opt = try optimizer_mod.Optimizer.init(
+            allocator,
+            conf.optimizer,
+            conf.shape_func,
+            conf.corr_crit,
+            conf.max_iter,
+            conf.precision,
+            conf.threshold,
+            size_x * size_y,
+        );
+        defer opt.deinit(allocator);
+
+        for (snapped_seeds) |seed| {
+            const grid_x: usize = @intCast(@divTrunc(seed.x, ss_grid.step));
+            const grid_y: usize = @intCast(@divTrunc(seed.y, ss_grid.step));
+            const idx_i = ss_grid.mask[grid_y * ss_grid.num_ss_x + grid_x];
+            if (idx_i < 0) {
+                return scans.ScanError.SeedInactive;
+            }
+            const idx: usize = @intCast(idx_i);
+            if (!ss_grid.active_ss[idx]) {
+                return scans.ScanError.SeedInactive;
+            }
+
+            computed_mask[idx].store(1, .release);
+            const cx = ss_grid.coords[2 * idx];
+            const cy = ss_grid.coords[2 * idx + 1];
+            ss_ref.fillFromCentreCoords(cx, cy, interp_ref);
+            ss_ref.shiftToLocalCoordinates(cx, cy);
+
+            const np = opt.num_params;
+            if (prev_r.valid_match[idx]) {
+                const p_off = idx * prev_r.num_params;
+                for (0..np) |pp| {
+                    opt.params[pp] = prev_r.p[p_off + pp];
+                }
+                opt.params[0] = warm_u[idx];
+                opt.params[1] = warm_v[idx];
+            } else {
+                opt.setRigidDisplacement(warm_u[idx], warm_v[idx]);
+            }
+
+            var seed_res = opt.solve(
+                cx,
+                cy,
+                &ss_ref,
+                &ss_def,
+                interp_ref,
+                interp_def,
+                true,
+            );
+            if (!seed_res.valid_match) {
+                return scans.ScanError.SeedFailedConvergence;
+            }
+            seed_res.u += results_ref.u[idx];
+            seed_res.v += results_ref.v[idx];
+            results_def.setSubset(seed_res, idx);
+            try queue.pushOne(exec.io, .{ .idx = idx, .val = seed_res.cost });
+        }
+    }
+
+    const WorkerCtx = struct {
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        interp_ref: *const interp_mod.Interpolator,
+        interp_def: *const interp_mod.Interpolator,
+        ss_grid: *const subset_mod.SubsetGrid,
+        conf: config.Config,
+        fft_u: []const f64,
+        fft_v: []const f64,
+        results_ref: *const results_mod.ResultArrays,
+        results_def: *results_mod.ResultArrays,
+        computed_mask: []std.atomic.Value(u8),
+        queue: *rg_mod.QueueGlobal,
+
+        fn run(ctx_ptr: *anyopaque, _: usize, _: usize, _: usize) void {
+            const ctx: *@This() = @ptrCast(@alignCast(ctx_ptr));
+            rgSimdWorker(
+                ctx.allocator,
+                ctx.io,
+                ctx.interp_ref,
+                ctx.interp_def,
+                ctx.ss_grid,
+                ctx.conf,
+                ctx.fft_u,
+                ctx.fft_v,
+                ctx.results_ref,
+                ctx.results_def,
+                ctx.computed_mask,
+                ctx.queue,
+            );
+        }
+    };
+
+    var ctx = WorkerCtx{
+        .allocator = allocator,
+        .io = exec.io,
+        .interp_ref = interp_ref,
+        .interp_def = interp_def,
+        .ss_grid = ss_grid,
+        .conf = conf,
+        .fft_u = warm_u,
+        .fft_v = warm_v,
+        .results_ref = results_ref,
+        .results_def = results_def,
+        .computed_mask = computed_mask,
+        .queue = &queue,
+    };
+    try exec.runStaticRange(&ctx, WorkerCtx.run, workers);
+}
+
 pub fn runMultiwindowRastRelSimd(
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
@@ -1128,19 +1429,47 @@ pub fn runMultiwindowRastRelSimd(
     results_ref: *const results_mod.ResultArrays,
     results_def: *results_mod.ResultArrays,
 ) !void {
-    // Pass 0: fast 15-iteration S-wide SIMD raster pass.
-    try scans.runMultiwindowRasterSimd(
+    try pyramid.calcRigidDisplacements(
         allocator,
         exec,
         interp_ref,
         interp_def,
-        pyramid,
+        conf.fft_precision,
+    );
+    try runFinestRastRelSimd(
+        allocator,
+        exec,
+        interp_ref,
+        interp_def,
+        pyramid.back(),
+        conf,
+        results_ref,
+        results_def,
+    );
+}
+
+pub fn runFinestRastRelSimd(
+    allocator: std.mem.Allocator,
+    exec: *parachunkexec.ParaChunkExecutor,
+    interp_ref: *const interp_mod.Interpolator,
+    interp_def: *const interp_mod.Interpolator,
+    finest: *const multiwindow_mod.WindowLevel,
+    conf: config.Config,
+    results_ref: *const results_mod.ResultArrays,
+    results_def: *results_mod.ResultArrays,
+) !void {
+    // Pass 0: fast 15-iteration S-wide SIMD raster pass.
+    try scans.runFinestRasterSimd(
+        allocator,
+        exec,
+        interp_ref,
+        interp_def,
+        finest,
         conf,
         results_ref,
         results_def,
     );
 
-    const finest = pyramid.back();
     const ss_grid = &finest.grid;
     const num_ss = ss_grid.num;
     if (num_ss == 0) {

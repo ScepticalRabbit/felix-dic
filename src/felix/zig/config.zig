@@ -42,6 +42,13 @@ pub const SeedStrategy = enum {
     fft_multi_win,
 };
 
+pub const StereoSeedStrategy = enum {
+    epipolar_fft,
+    epipolar_then_prev_frame,
+    fft_multi_win,
+    fft_multi_win_then_prev_frame,
+};
+
 pub const CorrStrategy = enum {
     raster,
     raster_simd,
@@ -131,6 +138,7 @@ pub const Config = struct {
     epi_search_distance: i32 = 100,
     epi_distance_threshold: i32 = 2,
     seed_strategy: SeedStrategy = .fft_multi_win,
+    stereo_seed_strategy: StereoSeedStrategy = .epipolar_then_prev_frame,
     corr_strategy: CorrStrategy = .reliability,
     out_of_frame: OutOfFramePolicy = .skip_centre,
     incremental_cond: IncrementalCond = .off,
@@ -346,12 +354,14 @@ pub fn snapSeedsToGrid(
     width: usize,
     height: usize,
 ) ConfigError![]SeedPoint {
-    if (conf.corr_strategy != .reliability and conf.corr_strategy != .reliability_simd) {
-        const out = try allocator.alloc(SeedPoint, 1);
-        out[0] = .{ .x = 0, .y = 0 };
-        return out;
-    }
     if (conf.seeds.len == 0) {
+        if (conf.corr_strategy != .reliability and
+            conf.corr_strategy != .reliability_simd)
+        {
+            const out = try allocator.alloc(SeedPoint, 1);
+            out[0] = .{ .x = 0, .y = 0 };
+            return out;
+        }
         return error.InvalidSeed;
     }
 

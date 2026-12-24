@@ -48,6 +48,7 @@ pub const OutOfFramePolicy = config.OutOfFramePolicy;
 pub const SaveConfig = config.SaveConfig;
 pub const SeedPoint = config.SeedPoint;
 pub const SeedStrategy = config.SeedStrategy;
+pub const StereoSeedStrategy = config.StereoSeedStrategy;
 pub const ShapeFunc = config.ShapeFunc;
 
 pub const Image = image.Image;
