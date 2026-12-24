@@ -575,17 +575,71 @@ fn correlate2dCore(
                     &results_def_l,
                 );
             } else {
-                try scans.runMultiwindowRg(
-                    allocator,
-                    &exec,
-                    &interp_ref_l,
-                    &interp_def_l,
-                    &pyramid,
-                    conf,
-                    snapped_seeds,
-                    &results_ref_l,
-                    &results_def_l,
-                );
+                switch (conf.corr_strategy) {
+                    .raster => try scans.runMultiwindowRasterScalar(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    ),
+                    .raster_simd => try scans.runMultiwindowRasterSimd(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    ),
+                    .raster_repair => try scans.runMultiwindowRasterRepair(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    ),
+                    .rast_rel_simd => try reliability_simd.runMultiwindowRastRelSimd(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    ),
+                    .reliability_simd => try reliability_simd.runMultiwindowRgSimd(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        snapped_seeds,
+                        &results_ref_l,
+                        &results_def_l,
+                    ),
+                    .reliability => try scans.runMultiwindowRg(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        snapped_seeds,
+                        &results_ref_l,
+                        &results_def_l,
+                    ),
+                    .fft_multi_win => unreachable,
+                }
             }
         }
 
@@ -619,7 +673,7 @@ fn correlate3dCore(
     conf: config.Config,
 ) !results_mod.DicResults {
     _ = io;
-    if (conf.corr_strategy != .reliability) {
+    if (conf.corr_strategy == .fft_multi_win) {
         return error.UnsupportedIncrementalMethod;
     }
     try config.validateConfig(conf, width, height, roi_mask);
@@ -880,17 +934,71 @@ fn correlate3dCore(
                 results_def_l.reset();
                 results_def_r.reset();
 
-                try scans.runMultiwindowRg(
-                    allocator,
-                    &exec,
-                    &interp_ref_l,
-                    &interp_def_l,
-                    &pyramid,
-                    conf,
-                    snapped_seeds,
-                    &results_ref_l,
-                    &results_def_l,
-                );
+                switch (conf.corr_strategy) {
+                    .raster => try scans.runMultiwindowRasterScalar(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    ),
+                    .raster_simd => try scans.runMultiwindowRasterSimd(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    ),
+                    .raster_repair => try scans.runMultiwindowRasterRepair(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    ),
+                    .rast_rel_simd => try reliability_simd.runMultiwindowRastRelSimd(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    ),
+                    .reliability_simd => try reliability_simd.runMultiwindowRgSimd(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        snapped_seeds,
+                        &results_ref_l,
+                        &results_def_l,
+                    ),
+                    .reliability => try scans.runMultiwindowRg(
+                        allocator,
+                        &exec,
+                        &interp_ref_l,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        snapped_seeds,
+                        &results_ref_l,
+                        &results_def_l,
+                    ),
+                    .fft_multi_win => unreachable,
+                }
                 try scans.runSinglewindowRgStereo(
                     allocator,
                     &exec,

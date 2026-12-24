@@ -339,3 +339,4 @@ dicstress/*.e
 *.blg
 *.lof
 *.lot
+dicstress/run_dicstress
