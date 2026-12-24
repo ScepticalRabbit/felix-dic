@@ -159,6 +159,105 @@ pub fn runRaster(
     try exec.runStaticRange(&ctx, Ctx.run, ss_grid.num);
 }
 
+pub fn runMultiwindowRasterScalar(
+    allocator: std.mem.Allocator,
+    exec: *parachunkexec.ParaChunkExecutor,
+    interp_ref: *const interp_mod.Interpolator,
+    interp_def: *const interp_mod.Interpolator,
+    pyramid: *multiwindow_mod.MultiwindowPyramid,
+    conf: config.Config,
+    results_ref: *const results_mod.ResultArrays,
+    results_def: *results_mod.ResultArrays,
+) !void {
+    try pyramid.calcRigidDisplacements(
+        allocator,
+        exec,
+        interp_ref,
+        interp_def,
+        conf.fft_precision,
+    );
+
+    const finest = pyramid.back();
+    const num_ss = finest.grid.num;
+    if (num_ss == 0) {
+        return;
+    }
+
+    const Ctx = struct {
+        allocator: std.mem.Allocator,
+        interp_ref: *const interp_mod.Interpolator,
+        interp_def: *const interp_mod.Interpolator,
+        finest: *const multiwindow_mod.WindowLevel,
+        conf: config.Config,
+        results_ref: *const results_mod.ResultArrays,
+        results_def: *results_mod.ResultArrays,
+
+        fn run(ctx_ptr: *anyopaque, _: usize, start_idx: usize, end_idx: usize) void {
+            const ctx: *@This() = @ptrCast(@alignCast(ctx_ptr));
+            const ss_grid = &ctx.finest.grid;
+            const size_x: usize = @intCast(ss_grid.size_x);
+            const size_y: usize = @intCast(ss_grid.size_y);
+            var ss_ref = subset_mod.Subset(f64, true).init(ctx.allocator, size_x, size_y) catch
+                return;
+            defer ss_ref.deinit(ctx.allocator);
+            var ss_def = subset_mod.Subset(f64, true).init(ctx.allocator, size_x, size_y) catch
+                return;
+            defer ss_def.deinit(ctx.allocator);
+            var opt = optimizer_mod.Optimizer.init(
+                ctx.allocator,
+                ctx.conf.optimizer,
+                ctx.conf.shape_func,
+                ctx.conf.corr_crit,
+                ctx.conf.max_iter,
+                ctx.conf.precision,
+                ctx.conf.threshold,
+                size_x * size_y,
+            ) catch return;
+            defer opt.deinit(ctx.allocator);
+
+            for (start_idx..end_idx) |ss| {
+                var res = optimizer_mod.OptResult{};
+                if (!ss_grid.active_ss[ss]) {
+                    ctx.results_def.setSubset(res, ss);
+                    continue;
+                }
+                const cx = ss_grid.coords[2 * ss];
+                const cy = ss_grid.coords[2 * ss + 1];
+                ss_ref.fillFromCentreCoords(cx, cy, ctx.interp_ref);
+                ss_ref.shiftToLocalCoordinates(cx, cy);
+                opt.resetParams();
+                opt.setRigidDisplacement(ctx.finest.u[ss], ctx.finest.v[ss]);
+
+                if (ss_ref.sum != 0.0) {
+                    res = opt.solve(
+                        cx,
+                        cy,
+                        &ss_ref,
+                        &ss_def,
+                        ctx.interp_ref,
+                        ctx.interp_def,
+                        false,
+                    );
+                }
+                res.u += ctx.results_ref.u[ss];
+                res.v += ctx.results_ref.v[ss];
+                ctx.results_def.setSubset(res, ss);
+            }
+        }
+    };
+
+    var ctx = Ctx{
+        .allocator = allocator,
+        .interp_ref = interp_ref,
+        .interp_def = interp_def,
+        .finest = finest,
+        .conf = conf,
+        .results_ref = results_ref,
+        .results_def = results_def,
+    };
+    try exec.runStaticRange(&ctx, Ctx.run, num_ss);
+}
+
 pub fn runMultiwindowRasterSimd(
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,

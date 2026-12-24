@@ -304,22 +304,21 @@ fn correlate2dCore(
     var pyramid = multiwindow_mod.MultiwindowPyramid.init(mwconf);
     defer pyramid.deinit(allocator);
 
-    var ss_grid_l: subset_mod.SubsetGrid = switch (conf.seed_strategy) {
-        .fft_multi_win => blk: {
-            try pyramid.build(allocator, roi_mask, conf, width, height);
-            break :blk try pyramid.back().grid.clone(allocator);
-        },
-        .fft_single_win => try subset_mod.createGrid(
-            allocator,
-            roi_mask,
-            conf.subset_step,
-            conf.subset_size,
-            conf.subset_size,
-            width,
-            height,
-            conf.partial_subset,
-        ),
-    };
+    const uses_pyramid = conf.corr_strategy == .fft_multi_win or
+        conf.seed_strategy == .fft_multi_win;
+    var ss_grid_l: subset_mod.SubsetGrid = if (uses_pyramid) blk: {
+        try pyramid.build(allocator, roi_mask, conf, width, height);
+        break :blk try pyramid.back().grid.clone(allocator);
+    } else try subset_mod.createGrid(
+        allocator,
+        roi_mask,
+        conf.subset_step,
+        conf.subset_size,
+        conf.subset_size,
+        width,
+        height,
+        conf.partial_subset,
+    );
     defer ss_grid_l.deinit(allocator);
 
     var ss_grid_l_0 = try ss_grid_l.clone(allocator);
@@ -360,8 +359,9 @@ fn correlate2dCore(
                 conf,
                 &results_def_l,
             );
-        } else if ((conf.corr_strategy == .raster or conf.corr_strategy == .raster_simd) and
-            conf.seed_strategy == .fft_multi_win)
+        } else if (conf.corr_strategy == .fft_multi_win or
+            ((conf.corr_strategy == .raster or conf.corr_strategy == .raster_simd) and
+                conf.seed_strategy == .fft_multi_win))
         {
             if (shouldUpdateRef(
                 img_num,
@@ -409,7 +409,18 @@ fn correlate2dCore(
             }
 
             results_def_l.reset();
-            if (conf.corr_strategy == .raster_simd) {
+            if (conf.corr_strategy == .fft_multi_win) {
+                try scans.runMultiwindowOnly(
+                    allocator,
+                    &exec,
+                    &interp_ref_l,
+                    &interp_def_l,
+                    &pyramid,
+                    conf,
+                    &results_ref_l,
+                    &results_def_l,
+                );
+            } else if (conf.corr_strategy == .raster_simd) {
                 try scans.runMultiwindowRasterSimd(
                     allocator,
                     &exec,
@@ -421,7 +432,7 @@ fn correlate2dCore(
                     &results_def_l,
                 );
             } else {
-                try scans.runMultiwindowOnly(
+                try scans.runMultiwindowRasterScalar(
                     allocator,
                     &exec,
                     &interp_ref_l,
@@ -590,22 +601,21 @@ fn correlate3dCore(
     var pyramid = multiwindow_mod.MultiwindowPyramid.init(mwconf);
     defer pyramid.deinit(allocator);
 
-    var ss_grid_l: subset_mod.SubsetGrid = switch (conf.seed_strategy) {
-        .fft_multi_win => blk: {
-            try pyramid.build(allocator, roi_mask, conf, width, height);
-            break :blk try pyramid.back().grid.clone(allocator);
-        },
-        .fft_single_win => try subset_mod.createGrid(
-            allocator,
-            roi_mask,
-            conf.subset_step,
-            conf.subset_size,
-            conf.subset_size,
-            width,
-            height,
-            conf.partial_subset,
-        ),
-    };
+    const uses_pyramid = conf.corr_strategy == .fft_multi_win or
+        conf.seed_strategy == .fft_multi_win;
+    var ss_grid_l: subset_mod.SubsetGrid = if (uses_pyramid) blk: {
+        try pyramid.build(allocator, roi_mask, conf, width, height);
+        break :blk try pyramid.back().grid.clone(allocator);
+    } else try subset_mod.createGrid(
+        allocator,
+        roi_mask,
+        conf.subset_step,
+        conf.subset_size,
+        conf.subset_size,
+        width,
+        height,
+        conf.partial_subset,
+    );
     defer ss_grid_l.deinit(allocator);
 
     var ss_grid_l_0 = try ss_grid_l.clone(allocator);

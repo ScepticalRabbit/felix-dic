@@ -192,7 +192,7 @@ pub inline fn evalBsplineInner(
     const base = (iy_base + 1) * stride + (ix_base + 1);
     const coeffs = bs.coeff_padded;
 
-    const r0: Vec4 = coeffs[base ..][0..4].*;
+    const r0: Vec4 = coeffs[base..][0..4].*;
     const r1: Vec4 = coeffs[base + stride ..][0..4].*;
     const r2: Vec4 = coeffs[base + 2 * stride ..][0..4].*;
     const r3: Vec4 = coeffs[base + 3 * stride ..][0..4].*;
@@ -256,7 +256,7 @@ pub inline fn evalAndDerivsBsplineInner(
     const base = (iy_base + 1) * stride + (ix_base + 1);
     const coeffs = bs.coeff_padded;
 
-    const r0: Vec4 = coeffs[base ..][0..4].*;
+    const r0: Vec4 = coeffs[base..][0..4].*;
     const r1: Vec4 = coeffs[base + stride ..][0..4].*;
     const r2: Vec4 = coeffs[base + 2 * stride ..][0..4].*;
     const r3: Vec4 = coeffs[base + 3 * stride ..][0..4].*;

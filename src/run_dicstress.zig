@@ -18,8 +18,26 @@ fn runCase(
     seeds: []const felix.SeedPoint,
     corr_strategy: felix.CorrStrategy,
     threads: usize,
+    save_root: ?[]const u8,
 ) !void {
     const paths = [_][]const u8{ ref_path, def_path };
+    const strat_name = @tagName(corr_strategy);
+    var save_conf = felix.SaveConfig{};
+    var save_dir_buf: [512]u8 = undefined;
+    if (save_root) |root_dir| {
+        const sub = try std.fmt.bufPrint(
+            &save_dir_buf,
+            "{s}/{s}_{s}",
+            .{ root_dir, label, strat_name },
+        );
+        try std.Io.Dir.cwd().createDirPath(io, sub);
+        save_conf = .{
+            .output_results = true,
+            .basepath = sub,
+            .prefix = "dic_results_",
+        };
+    }
+
     const t0 = std.Io.Clock.awake.now(io);
     var res = felix.correlate2dFiles(allocator, io, &paths, roi_mask, .{
         .subset_size = 31,
@@ -33,6 +51,7 @@ fn runCase(
         .threshold = 0.9,
         .num_threads = threads,
         .seeds = seeds,
+        .save = save_conf,
     }) catch |err| {
         std.debug.print(
             "{s:<34} | {s:<11} | ERROR: {s}\n",
@@ -61,7 +80,6 @@ fn runCase(
     }
     const lost = res.num_ss - valid;
     const mean_cost = if (valid > 0) sum_cost / @as(f64, @floatFromInt(valid)) else 0.0;
-    const strat_name = @tagName(corr_strategy);
     std.debug.print(
         "{s:<34} | {s:<11} | valid={d:>5}/{d:<5} (lost={d:>4}) | " ++
             "min_c={d:.4} mean_c={d:.4} <0.95:{d:>4} <0.90:{d:>4} | {d:>7.1} ms\n",
@@ -83,6 +101,16 @@ fn runCase(
 pub fn main(init: std.process.Init) !void {
     const allocator = init.gpa;
     const io = init.io;
+
+    var save_dir: ?[]const u8 = null;
+    var args = try init.minimal.args.iterateAllocator(allocator);
+    defer args.deinit();
+    _ = args.next();
+    while (args.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--save-dir")) {
+            if (args.next()) |v| save_dir = v;
+        }
+    }
 
     var roi = try felix.RoiMask.loadRawBytes(
         allocator,
@@ -127,8 +155,19 @@ pub fn main(init: std.process.Init) !void {
         },
     };
 
-    for (cases[0..2]) |tc| {
-        try runCase(allocator, io, tc.label, tc.ref, tc.def, roi.mask, &seeds, .raster, threads);
+    for (cases) |tc| {
+        try runCase(
+            allocator,
+            io,
+            tc.label,
+            tc.ref,
+            tc.def,
+            roi.mask,
+            &seeds,
+            .raster,
+            threads,
+            save_dir,
+        );
         try runCase(
             allocator,
             io,
@@ -139,6 +178,7 @@ pub fn main(init: std.process.Init) !void {
             &seeds,
             .raster_simd,
             threads,
+            save_dir,
         );
         try runCase(
             allocator,
@@ -150,6 +190,7 @@ pub fn main(init: std.process.Init) !void {
             &seeds,
             .reliability,
             threads,
+            save_dir,
         );
     }
 }

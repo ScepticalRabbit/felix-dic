@@ -46,6 +46,7 @@ pub const CorrStrategy = enum {
     raster,
     raster_simd,
     reliability,
+    fft_multi_win,
 };
 
 pub const IncrementalCond = enum {
@@ -186,16 +187,14 @@ pub fn validateConfig(
     if (conf.subset_size <= 0) {
         return error.InvalidSubsetSize;
     }
-    const is_multiwin_raster = conf.seed_strategy == .fft_multi_win and
-        conf.corr_strategy == .raster;
-    if (@mod(conf.subset_size, 2) == 0 and !is_multiwin_raster) {
+    if (@mod(conf.subset_size, 2) == 0 and conf.corr_strategy != .fft_multi_win) {
         return error.InvalidSubsetSize;
     }
     if (conf.subset_step <= 0 or conf.subset_step > conf.subset_size) {
         return error.InvalidSubsetStep;
     }
     const is_plain_raster = conf.seed_strategy == .fft_single_win and
-        conf.corr_strategy == .raster;
+        (conf.corr_strategy == .raster or conf.corr_strategy == .raster_simd);
     if (is_plain_raster and conf.incremental_cond != .off) {
         return error.UnsupportedIncrementalMethod;
     }

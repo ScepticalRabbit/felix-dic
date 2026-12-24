@@ -64,13 +64,14 @@ def render_case(
     focal_length = 50.0e-3
     fov_scale_factor = 0.65
     stereo_angle_deg = 20.0
+    # Pinhole camera (no lens distortion for clean pixel-space ground truth).
     distort_model = {
-        "distort_model": 1,
-        "distort_k1": -0.2,
-        "distort_k2": 0.1,
+        "distort_model": 0,
+        "distort_k1": 0.0,
+        "distort_k2": 0.0,
         "distort_k3": 0.0,
-        "distort_p1": 0.0001,
-        "distort_p2": -0.0001,
+        "distort_p1": 0.0,
+        "distort_p2": 0.0,
     }
 
     roi_pos = riley.roi_cent_from_coords(sim.coords)

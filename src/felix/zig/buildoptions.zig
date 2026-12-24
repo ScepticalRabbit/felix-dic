@@ -24,5 +24,5 @@ pub const Options = struct {
     precision: Precision = .f64,
     simd: SimdMode = .on,
     simd_vector_width: u32 = 0,
-    bspline_simd: BsplineSimdMode = .inner,
+    bspline_simd: BsplineSimdMode = .outer,
 };
