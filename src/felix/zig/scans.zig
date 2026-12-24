@@ -16,7 +16,7 @@ const optimizer_mod = @import("optimizer.zig");
 const optimizer_simd = @import("optimizer_simd.zig");
 const parachunkexec = @import("parachunkexec.zig");
 const results_mod = @import("results.zig");
-const rg_mod = @import("rg.zig");
+const rg_mod = @import("reliability_scalar.zig");
 const stereo_mod = @import("stereo.zig");
 const subset_mod = @import("subset.zig");
 

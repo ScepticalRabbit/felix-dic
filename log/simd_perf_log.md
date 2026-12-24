@@ -44,3 +44,24 @@
 - **`raster_repair` vs `reliability_simd`**: `raster_repair` is fastest on `stressmed` (`671 ms` / `648 ms`), while `reliability_simd` is fastest on `stresshigh` (`772.5 ms` / `1,140 ms`) where Pass 0 of `raster_repair` has many failing subsets.
 - **Status**: **ACCEPTED** (`-Drg-simd-width=4` default, `2` available at build time).
 
+
+---
+
+## Experiment 3 — Image Gaussian Filter & B-Spline Prefilter SIMD (`-Dfilter-simd=on|off`)
+
+- **Date**: 2026-12-24
+- **Build**: `zig 0.17.1`, `-Doptimize=ReleaseFast`, `f64`, 6 threads, `-Dsimd-vector-width=8 -Drg-simd-width=4 -Dbspline-simd=outer`
+- **Files**: `image_simd.zig` (branchless horizontal SIMD + row-major streaming vertical SIMD), `interp_simd.zig` (`prefilterXBsplineSimd`, `prefilterYBsplineSimd`), `buildoptions.zig`, `buildconfig.zig`, `build.zig`
+- **Workload**: 3D stereo `tension_shear_stressmed_grad_stereo_noise` (4 × `2464×2056` 5 MPx images, `reliability_simd`, 3 runs)
+
+| `StereoSeedStrategy` | `filter-simd=off` Median (ms) | `filter-simd=on` Median (ms) | Delta (ms) | Valid / Int |
+| :--- | ---: | ---: | ---: | ---: |
+| `epipolar_fft` | 1210.8 | **1191.5** | -19.3 ms (-1.6%) | 18030 / 19008 |
+| `epipolar_then_prev_frame` | **1187.8** | 1353.8 | +166.0 ms (jitter / 80 MB `temp` alloc) | 18030 / 19008 |
+| `fft_multi_win` | 2182.7 | **2160.5** | -22.2 ms (-1.0%) | 18030 / 19008 |
+| `fft_multi_win_then_prev_frame` | 1715.1 | **1708.5** | -6.6 ms (-0.4%) | 18030 / 19008 |
+
+### Findings & Decision
+- **Correctness**: Exact parity (`ReleaseSafe` `test-unit` and `test-stereo` pass; `18030/19008` valid subsets, identical `min_c=0.9911`, `mean_c=0.9980`).
+- **Performance**: Modest **~7–22 ms (~1–1.6%)** end-to-end gain on 3 of 4 modes. On 6 threads, full-image Gaussian + B-spline prefiltering is already memory-bandwidth bound and accounts for only a small fraction of total stereo runtime, and allocating a full `width × height` `temp` buffer (`~20 MB` per image) adds page-fault overhead.
+- **Status**: **REJECTED & REMOVED** — negligible end-to-end gain on 6 threads does not justify the extra complexity and temporary buffer allocation.
