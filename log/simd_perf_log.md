@@ -22,3 +22,25 @@
 - **Outer vs Inner B-spline**: `outer` (`-Dbspline-simd=outer`) consistently outperforms `inner` on both `S=8` and `S=4` (by ~10% on `tension`) because it amortises basis evaluation across `S` lanes without per-pixel horizontal `@reduce(.Add, ...)`.
 - **`S=8` vs `S=4`**: Both are **1.20×–1.34× faster** end-to-end than `.reliability` (even including ~400 ms of shared I/O + prefilter + FFT). `S=8` wins on `tension` (`724.9 ms` vs `760.5 ms`), `S=4` slightly edges `S=8` on `tension_shear` (`649.7 ms` vs `677.0 ms`).
 - **Status**: **ACCEPTED** (`.raster_simd` kept with default `S=8`, `bspline_simd=.outer`; both `-Dsimd-vector-width=4|8` and `-Dbspline-simd=outer|inner` remain build-time configurable).
+
+---
+
+## Experiment 2 — `.reliability_simd` (Batch-Stealing `W`-Wide RG SIMD) A/B Test (`W=4` vs `W=2`)
+
+- **Date**: 2026-12-24
+- **Build**: `zig 0.17.1`, `-Doptimize=ReleaseFast`, `f64`, 6 threads, `max_iter=24`, `out_of_frame=.skip_centre`, seed `(1995, 1950)`
+- **Files**: `reliability_simd.zig`, `rg.zig` (`popBatch`), `buildoptions.zig` (`-Drg-simd-width=4|2`), `correlate.zig`
+
+| Case | `raster_repair` (ms) | `reliability` (ms) | `reliability_simd` `W=4` (ms) | `reliability_simd` `W=2` (ms) | `W=4` vs `reliability` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tension_stressmed_grad_noise` | **671.0** | 947.0 | **692.4** | 741.1 | **1.37×** |
+| `tension_shear_stressmed_grad_noise` | **647.5** | 975.8 | 731.3 | **704.8** | **1.33×** |
+| `tension_stresshigh_grad_noise` | 1,038.8 | 1,111.2 | **772.5** | 776.8 | **1.44×** |
+| `tension_shear_stresshigh_grad_noise` | 1,259.2 | 1,594.1 | 1,176.2 | **1,140.0** | **1.36×** |
+
+### Findings & Decision
+- **Speedup**: Batch-stealing `W` items from `QueueGlobal` under a single mutex lock (`popBatch`) + `W`-wide SIMD `ICGN` gives **1.33×–1.44×** end-to-end speedup over scalar `reliability` across all 4 cases (`~1.8×–2.0×` on the RG solve itself).
+- **`W=4` vs `W=2`**: Very close; `W=4` wins on `tension_stressmed` (`692 ms` vs `741 ms`) and `tension_stresshigh` (`772.5 ms` vs `776.8 ms`), `W=2` slightly edges `W=4` on the two shear cases (`704.8 ms` vs `731.3 ms`; `1,140 ms` vs `1,176 ms`).
+- **`raster_repair` vs `reliability_simd`**: `raster_repair` is fastest on `stressmed` (`671 ms` / `648 ms`), while `reliability_simd` is fastest on `stresshigh` (`772.5 ms` / `1,140 ms`) where Pass 0 of `raster_repair` has many failing subsets.
+- **Status**: **ACCEPTED** (`-Drg-simd-width=4` default, `2` available at build time).
+

@@ -104,6 +104,46 @@ pub const QueueGlobal = struct {
         try self.heapPush(pt);
     }
 
+    pub fn popBatch(self: *QueueGlobal, io: std.Io, out: []RgPoint) usize {
+        {
+            self.mutex.lockUncancelable(io);
+            defer self.mutex.unlock(io);
+            var count: usize = 0;
+            while (count < out.len) {
+                if (self.heapPop()) |pt| {
+                    out[count] = pt;
+                    count += 1;
+                } else {
+                    break;
+                }
+            }
+            if (count > 0) {
+                return count;
+            }
+        }
+
+        _ = self.active_threads.fetchSub(1, .acq_rel);
+        while (self.active_threads.load(.acquire) > 0) {
+            std.atomic.spinLoopHint();
+            self.mutex.lockUncancelable(io);
+            var count: usize = 0;
+            while (count < out.len) {
+                if (self.heapPop()) |pt| {
+                    out[count] = pt;
+                    count += 1;
+                } else {
+                    break;
+                }
+            }
+            self.mutex.unlock(io);
+            if (count > 0) {
+                _ = self.active_threads.fetchAdd(1, .acq_rel);
+                return count;
+            }
+        }
+        return 0;
+    }
+
     pub fn pop(self: *QueueGlobal, io: std.Io) ?RgPoint {
         {
             self.mutex.lockUncancelable(io);

@@ -12,6 +12,7 @@ const image_mod = @import("image.zig");
 const interp_mod = @import("interp.zig");
 const multiwindow_mod = @import("multiwindow.zig");
 const parachunkexec = @import("parachunkexec.zig");
+const reliability_simd = @import("reliability_simd.zig");
 const results_mod = @import("results.zig");
 const roi_update = @import("roi_update.zig");
 const scalingpolicy = @import("scalingpolicy.zig");
@@ -362,7 +363,8 @@ fn correlate2dCore(
         } else if (conf.corr_strategy == .fft_multi_win or
             ((conf.corr_strategy == .raster or
                 conf.corr_strategy == .raster_simd or
-                conf.corr_strategy == .raster_repair) and
+                conf.corr_strategy == .raster_repair or
+                conf.corr_strategy == .rast_rel_simd) and
                 conf.seed_strategy == .fft_multi_win))
         {
             if (shouldUpdateRef(
@@ -413,6 +415,17 @@ fn correlate2dCore(
             results_def_l.reset();
             if (conf.corr_strategy == .fft_multi_win) {
                 try scans.runMultiwindowOnly(
+                    allocator,
+                    &exec,
+                    &interp_ref_l,
+                    &interp_def_l,
+                    &pyramid,
+                    conf,
+                    &results_ref_l,
+                    &results_def_l,
+                );
+            } else if (conf.corr_strategy == .rast_rel_simd) {
+                try reliability_simd.runMultiwindowRastRelSimd(
                     allocator,
                     &exec,
                     &interp_ref_l,
@@ -549,17 +562,31 @@ fn correlate2dCore(
             }
 
             results_def_l.reset();
-            try scans.runMultiwindowRg(
-                allocator,
-                &exec,
-                &interp_ref_l,
-                &interp_def_l,
-                &pyramid,
-                conf,
-                snapped_seeds,
-                &results_ref_l,
-                &results_def_l,
-            );
+            if (conf.corr_strategy == .reliability_simd) {
+                try reliability_simd.runMultiwindowRgSimd(
+                    allocator,
+                    &exec,
+                    &interp_ref_l,
+                    &interp_def_l,
+                    &pyramid,
+                    conf,
+                    snapped_seeds,
+                    &results_ref_l,
+                    &results_def_l,
+                );
+            } else {
+                try scans.runMultiwindowRg(
+                    allocator,
+                    &exec,
+                    &interp_ref_l,
+                    &interp_def_l,
+                    &pyramid,
+                    conf,
+                    snapped_seeds,
+                    &results_ref_l,
+                    &results_def_l,
+                );
+            }
         }
 
         out_results.storeFrame(img_num - 1, &results_def_l, &ss_grid_l_0, conf.save);

@@ -205,7 +205,31 @@ pub fn main(init: std.process.Init) !void {
             tc.def,
             roi.mask,
             &seeds,
+            .rast_rel_simd,
+            threads,
+            save_dir,
+        );
+        try runCase(
+            allocator,
+            io,
+            tc.label,
+            tc.ref,
+            tc.def,
+            roi.mask,
+            &seeds,
             .reliability,
+            threads,
+            save_dir,
+        );
+        try runCase(
+            allocator,
+            io,
+            tc.label,
+            tc.ref,
+            tc.def,
+            roi.mask,
+            &seeds,
+            .reliability_simd,
             threads,
             save_dir,
         );

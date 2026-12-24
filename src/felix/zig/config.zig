@@ -46,6 +46,7 @@ pub const CorrStrategy = enum {
     raster,
     raster_simd,
     raster_repair,
+    rast_rel_simd,
     reliability,
     reliability_simd,
     fft_multi_win,
@@ -205,7 +206,8 @@ pub fn validateConfig(
     const is_plain_raster = conf.seed_strategy == .fft_single_win and
         (conf.corr_strategy == .raster or
             conf.corr_strategy == .raster_simd or
-            conf.corr_strategy == .raster_repair);
+            conf.corr_strategy == .raster_repair or
+            conf.corr_strategy == .rast_rel_simd);
     if (is_plain_raster and conf.incremental_cond != .off) {
         return error.UnsupportedIncrementalMethod;
     }
