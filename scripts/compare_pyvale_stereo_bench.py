@@ -51,6 +51,7 @@ def run_pyvale_stereo(
         shape_function="AFFINE",
         method="MULTIWINDOW_RG",
         optimizer=optimizer.upper(),
+        max_iterations=24,
         num_threads=threads,
         output_results=False,
         print_level=0,

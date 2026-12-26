@@ -47,6 +47,7 @@ def run_pyvale_bench(example: str, runs: int, threads: int) -> dict:
         correlation_criteria="ZNSSD",
         shape_function="AFFINE",
         optimizer="ICGN",
+        max_iterations=24,
         method="MULTIWINDOW_RG",
         num_threads=threads,
         output_results=False,

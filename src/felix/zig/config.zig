@@ -53,6 +53,8 @@ pub const CorrStrategy = enum {
     raster,
     raster_simd,
     raster_repair,
+    raster_gpu,
+    raster_repair_gpu,
     rast_rel_simd,
     reliability,
     reliability_simd,

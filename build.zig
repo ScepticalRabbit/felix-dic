@@ -42,6 +42,11 @@ pub fn build(b: *std.Build) void {
     ) orelse false;
 
     const defaults: buildoptions.Options = .{};
+    const precision_opt = b.option(
+        buildoptions.Precision,
+        "precision",
+        "Floating-point precision: f32 or f64",
+    ) orelse defaults.precision;
     const simd_opt = b.option(
         buildoptions.SimdMode,
         "simd",
@@ -62,16 +67,43 @@ pub fn build(b: *std.Build) void {
         "rg-simd-width",
         "SIMD batch width for reliability_simd (2 or 4)",
     ) orelse defaults.rg_simd_width;
+    const gpu_opt = b.option(
+        bool,
+        "gpu",
+        "Enable AMD HIP GPU backend for Felix Zig targets",
+    ) orelse defaults.gpu;
+    const rocm_path = b.option(
+        []const u8,
+        "rocm-path",
+        "ROCm installation directory",
+    ) orelse "/opt/rocm";
+    const gpu_arch = b.option(
+        []const u8,
+        "gpu-arch",
+        "AMD GPU offload architecture",
+    ) orelse "gfx1103";
 
-    const opts = b.addOptions();
-    opts.addOption(buildoptions.Options, "values", .{
-        .precision = defaults.precision,
+    const cpu_opts = b.addOptions();
+    cpu_opts.addOption(buildoptions.Options, "values", .{
+        .precision = precision_opt,
         .simd = simd_opt,
         .simd_vector_width = simd_width_opt,
         .bspline_simd = bspline_simd_opt,
         .rg_simd_width = rg_simd_width_opt,
+        .gpu = false,
     });
-    const build_options_mod = opts.createModule();
+    const cpu_build_options_mod = cpu_opts.createModule();
+
+    const gpu_opts = b.addOptions();
+    gpu_opts.addOption(buildoptions.Options, "values", .{
+        .precision = precision_opt,
+        .simd = simd_opt,
+        .simd_vector_width = simd_width_opt,
+        .bspline_simd = bspline_simd_opt,
+        .rg_simd_width = rg_simd_width_opt,
+        .gpu = true,
+    });
+    const gpu_build_options_mod = gpu_opts.createModule();
 
     const lagomath_dep = b.dependency("lagomath", .{
         .target = target,
@@ -79,16 +111,72 @@ pub fn build(b: *std.Build) void {
     });
     const lagomath_module = lagomath_dep.module("lagomath");
 
-    const felix_module = b.addModule("felix", .{
+    const felix_cpu_module = b.createModule(.{
         .root_source_file = b.path("src/felix/zig/felix.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{
             .{ .name = "lagomath", .module = lagomath_module },
-            .{ .name = "build_options", .module = build_options_mod },
+            .{ .name = "build_options", .module = cpu_build_options_mod },
         },
     });
-    configureModuleLinks(b, felix_module);
+    configureModuleLinks(b, felix_cpu_module);
+
+    const rocm_lib = b.fmt("{s}/lib", .{rocm_path});
+    const rocm_inc = b.fmt("{s}/include", .{rocm_path});
+    const hipcc = b.fmt("{s}/bin/hipcc", .{rocm_path});
+    const compile_hip = b.addSystemCommand(&.{
+        hipcc,
+        "-c",
+        "-O2",
+        "-std=c++17",
+        "-x",
+        "hip",
+        b.fmt("--offload-arch={s}", .{gpu_arch}),
+        b.fmt("-I{s}", .{rocm_inc}),
+        "-Isrc/felix/hip",
+    });
+    compile_hip.addFileArg(b.path("src/felix/hip/felix_hip.hip"));
+    compile_hip.addArg("-o");
+    const hip_object = compile_hip.addOutputFileArg("felix_hip.o");
+
+    const translated_hip_h = b.addTranslateC(.{
+        .root_source_file = b.path("src/felix/hip/felix_hip.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    const felix_hip_module = b.createModule(.{
+        .root_source_file = b.path("src/felix/hip/hip_backend.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "build_options", .module = gpu_build_options_mod },
+            .{ .name = "felix_hip_c", .module = translated_hip_h.createModule() },
+        },
+    });
+    felix_hip_module.addObjectFile(hip_object);
+    felix_hip_module.addLibraryPath(.{ .cwd_relative = rocm_lib });
+    felix_hip_module.addRPath(.{ .cwd_relative = rocm_lib });
+    felix_hip_module.linkSystemLibrary("amdhip64", .{ .use_pkg_config = .no });
+    felix_hip_module.linkSystemLibrary("hipfft", .{ .use_pkg_config = .no });
+    felix_hip_module.link_libc = true;
+    felix_hip_module.link_libcpp = true;
+
+    const felix_gpu_module = b.createModule(.{
+        .root_source_file = b.path("src/felix/zig/felix.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "lagomath", .module = lagomath_module },
+            .{ .name = "build_options", .module = gpu_build_options_mod },
+            .{ .name = "felix_hip", .module = felix_hip_module },
+        },
+    });
+    configureModuleLinks(b, felix_gpu_module);
+
+    const felix_module = if (gpu_opt) felix_gpu_module else felix_cpu_module;
+    b.modules.put(b.allocator, b.dupe("felix"), felix_module) catch @panic("OOM");
 
     const abi_module = b.createModule(.{
         .root_source_file = b.path("src/felix/zig/c_felix.zig"),
@@ -96,7 +184,7 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .strip = strip,
         .pic = true,
-        .imports = &.{.{ .name = "felix", .module = felix_module }},
+        .imports = &.{.{ .name = "felix", .module = felix_cpu_module }},
     });
     const python_dynamic = b.addLibrary(.{
         .name = "c_felix",
@@ -135,6 +223,21 @@ pub fn build(b: *std.Build) void {
     const run_unit = b.addRunArtifact(unit_test);
     b.step("test-unit", "Run native unit and synthetic DIC tests").dependOn(&run_unit.step);
     b.step("test", "Run unit tests").dependOn(&run_unit.step);
+
+    const gpu_test_mod = b.createModule(.{
+        .root_source_file = b.path("src/test_gpu.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .imports = &.{
+            .{ .name = "felix", .module = felix_gpu_module },
+            .{ .name = "felix_hip", .module = felix_hip_module },
+            .{ .name = "lagomath", .module = lagomath_module },
+        },
+    });
+    const gpu_test_exe = b.addTest(.{ .root_module = gpu_test_mod });
+    const run_gpu_test = b.addRunArtifact(gpu_test_exe);
+    b.step("test-gpu", "Run HIP GPU DIC parity test suite").dependOn(&run_gpu_test.step);
     for (tests) |entry| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(entry.source_path),

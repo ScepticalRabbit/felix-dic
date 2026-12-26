@@ -39,6 +39,7 @@ fn defaultSimdVecWidthForPrecision(comptime T: type) comptime_int {
 pub const SimdWidth: comptime_int = defaultSimdVecWidthForPrecision(F);
 pub const S: comptime_int = SimdWidth;
 pub const RgSimdWidth: comptime_int = @intCast(build_options.rg_simd_width);
+pub const gpu_enabled: bool = build_options.gpu;
 
 pub const VecSF = @Vector(S, F);
 pub const VecSU = @Vector(S, usize);

@@ -26,4 +26,5 @@ pub const Options = struct {
     simd_vector_width: u32 = 0,
     bspline_simd: BsplineSimdMode = .outer,
     rg_simd_width: u32 = 4,
+    gpu: bool = false,
 };

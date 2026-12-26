@@ -9,6 +9,7 @@ const std = @import("std");
 const buildconfig = @import("buildconfig.zig");
 const interp_mod = @import("interp.zig");
 
+const F = buildconfig.F;
 const S = buildconfig.S;
 const VecSF = buildconfig.VecSF;
 const VecSU = buildconfig.VecSU;
@@ -54,8 +55,8 @@ pub inline fn evalBsplineVec(
     subpx_y: VecSF,
 ) VecSF {
     const zero: VecSF = @splat(0.0);
-    const max_x: VecSF = @splat(@as(f64, @floatFromInt(bs.px_hori - 1)));
-    const max_y: VecSF = @splat(@as(f64, @floatFromInt(bs.px_vert - 1)));
+    const max_x: VecSF = @splat(@as(F, @floatFromInt(bs.px_hori - 1)));
+    const max_y: VecSF = @splat(@as(F, @floatFromInt(bs.px_vert - 1)));
 
     const clamped_x = @min(@max(subpx_x, zero), max_x);
     const clamped_y = @min(@max(subpx_y, zero), max_y);
@@ -84,9 +85,9 @@ pub inline fn evalBsplineVec(
         var row_acc: VecSF = @splat(0.0);
         const row_off = rr * stride;
         inline for (0..4) |cc| {
-            var c_arr: [S]f64 = undefined;
+            var c_arr: [S]F = undefined;
             inline for (0..S) |ll| {
-                c_arr[ll] = coeffs[base_offs[ll] + row_off + cc];
+                c_arr[ll] = @floatCast(coeffs[base_offs[ll] + row_off + cc]);
             }
             const c_vec: VecSF = c_arr;
             row_acc = @mulAdd(VecSF, c_vec, bx[cc], row_acc);
@@ -102,8 +103,8 @@ pub inline fn evalAndDerivsBsplineVec(
     subpx_y: VecSF,
 ) InterpDerivsVec {
     const zero: VecSF = @splat(0.0);
-    const max_x: VecSF = @splat(@as(f64, @floatFromInt(bs.px_hori - 1)));
-    const max_y: VecSF = @splat(@as(f64, @floatFromInt(bs.px_vert - 1)));
+    const max_x: VecSF = @splat(@as(F, @floatFromInt(bs.px_hori - 1)));
+    const max_y: VecSF = @splat(@as(F, @floatFromInt(bs.px_vert - 1)));
 
     const clamped_x = @min(@max(subpx_x, zero), max_x);
     const clamped_y = @min(@max(subpx_y, zero), max_y);
@@ -137,9 +138,9 @@ pub inline fn evalAndDerivsBsplineVec(
         var row_dx: VecSF = @splat(0.0);
         const row_off = rr * stride;
         inline for (0..4) |cc| {
-            var c_arr: [S]f64 = undefined;
+            var c_arr: [S]F = undefined;
             inline for (0..S) |ll| {
-                c_arr[ll] = coeffs[base_offs[ll] + row_off + cc];
+                c_arr[ll] = @floatCast(coeffs[base_offs[ll] + row_off + cc]);
             }
             const c_vec: VecSF = c_arr;
             row_v = @mulAdd(VecSF, c_vec, bx[cc], row_v);
@@ -285,20 +286,20 @@ pub inline fn evalVec(
 ) VecSF {
     return switch (interp.*) {
         .bspline => |*bs| if (comptime buildconfig.bspline_simd_mode == .inner) blk: {
-            const x_arr: [S]f64 = subpx_x;
-            const y_arr: [S]f64 = subpx_y;
-            var out: [S]f64 = undefined;
+            const x_arr: [S]F = subpx_x;
+            const y_arr: [S]F = subpx_y;
+            var out: [S]F = undefined;
             inline for (0..S) |ll| {
-                out[ll] = evalBsplineInner(bs, x_arr[ll], y_arr[ll]);
+                out[ll] = @floatCast(evalBsplineInner(bs, x_arr[ll], y_arr[ll]));
             }
             break :blk out;
         } else evalBsplineVec(bs, subpx_x, subpx_y),
         .hermite => |*hm| blk: {
-            const x_arr: [S]f64 = subpx_x;
-            const y_arr: [S]f64 = subpx_y;
-            var out: [S]f64 = undefined;
+            const x_arr: [S]F = subpx_x;
+            const y_arr: [S]F = subpx_y;
+            var out: [S]F = undefined;
             inline for (0..S) |ll| {
-                out[ll] = hm.eval(x_arr[ll], y_arr[ll]);
+                out[ll] = @floatCast(hm.eval(x_arr[ll], y_arr[ll]));
             }
             break :blk out;
         },
@@ -312,30 +313,30 @@ pub inline fn evalAndDerivsVec(
 ) InterpDerivsVec {
     return switch (interp.*) {
         .bspline => |*bs| if (comptime buildconfig.bspline_simd_mode == .inner) blk: {
-            const x_arr: [S]f64 = subpx_x;
-            const y_arr: [S]f64 = subpx_y;
-            var v_arr: [S]f64 = undefined;
-            var dx_arr: [S]f64 = undefined;
-            var dy_arr: [S]f64 = undefined;
+            const x_arr: [S]F = subpx_x;
+            const y_arr: [S]F = subpx_y;
+            var v_arr: [S]F = undefined;
+            var dx_arr: [S]F = undefined;
+            var dy_arr: [S]F = undefined;
             inline for (0..S) |ll| {
                 const res = evalAndDerivsBsplineInner(bs, x_arr[ll], y_arr[ll]);
-                v_arr[ll] = res.f;
-                dx_arr[ll] = res.dfdx;
-                dy_arr[ll] = res.dfdy;
+                v_arr[ll] = @floatCast(res.f);
+                dx_arr[ll] = @floatCast(res.dfdx);
+                dy_arr[ll] = @floatCast(res.dfdy);
             }
             break :blk .{ .val = v_arr, .dx = dx_arr, .dy = dy_arr };
         } else evalAndDerivsBsplineVec(bs, subpx_x, subpx_y),
         .hermite => |*hm| blk: {
-            const x_arr: [S]f64 = subpx_x;
-            const y_arr: [S]f64 = subpx_y;
-            var v_arr: [S]f64 = undefined;
-            var dx_arr: [S]f64 = undefined;
-            var dy_arr: [S]f64 = undefined;
+            const x_arr: [S]F = subpx_x;
+            const y_arr: [S]F = subpx_y;
+            var v_arr: [S]F = undefined;
+            var dx_arr: [S]F = undefined;
+            var dy_arr: [S]F = undefined;
             inline for (0..S) |ll| {
                 const res = hm.evalAndDerivs(x_arr[ll], y_arr[ll]);
-                v_arr[ll] = res.f;
-                dx_arr[ll] = res.dfdx;
-                dy_arr[ll] = res.dfdy;
+                v_arr[ll] = @floatCast(res.f);
+                dx_arr[ll] = @floatCast(res.dfdx);
+                dy_arr[ll] = @floatCast(res.dfdy);
             }
             break :blk .{ .val = v_arr, .dx = dx_arr, .dy = dy_arr };
         },

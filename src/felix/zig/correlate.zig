@@ -6,6 +6,7 @@
 // --------------------------------------------------------------------------------------
 
 const std = @import("std");
+const buildconfig = @import("buildconfig.zig");
 const calib_mod = @import("calib.zig");
 const config = @import("config.zig");
 const image_mod = @import("image.zig");
@@ -224,6 +225,62 @@ fn buildInterpolatorFromFile(
     return interp_mod.Interpolator.init(allocator, exec, conf.interp_routine, img);
 }
 
+fn imageToSliceF(
+    allocator: std.mem.Allocator,
+    img: image_mod.Image,
+) ![]buildconfig.F {
+    const num_px = img.width * img.height;
+    const out = try allocator.alloc(buildconfig.F, num_px);
+    for (0..img.height) |yy| {
+        const row_off = yy * img.width;
+        for (0..img.width) |xx| {
+            out[row_off + xx] = @floatCast(image_mod.getPixelF64(img, xx, yy));
+        }
+    }
+    return out;
+}
+
+fn loadFilteredImageFromMemoryF(
+    allocator: std.mem.Allocator,
+    exec: *parachunkexec.ParaChunkExecutor,
+    img: image_mod.Image,
+    conf: config.Config,
+) ![]buildconfig.F {
+    if (conf.image_filter_kernel > 1) {
+        var filtered = try image_mod.cloneImage(img, allocator);
+        defer image_mod.deinitImage(allocator, &filtered);
+        try image_mod.applyGaussianFilter(
+            allocator,
+            exec,
+            conf.image_filter_kernel,
+            conf.image_filter_sigma,
+            &filtered,
+        );
+        return imageToSliceF(allocator, filtered);
+    }
+    return imageToSliceF(allocator, img);
+}
+
+fn loadFilteredImageFromFileF(
+    allocator: std.mem.Allocator,
+    exec: *parachunkexec.ParaChunkExecutor,
+    path: []const u8,
+    conf: config.Config,
+) ![]buildconfig.F {
+    var img = try image_mod.readTiff(allocator, path);
+    defer image_mod.deinitImage(allocator, &img);
+    if (conf.image_filter_kernel > 1) {
+        try image_mod.applyGaussianFilter(
+            allocator,
+            exec,
+            conf.image_filter_kernel,
+            conf.image_filter_sigma,
+            &img,
+        );
+    }
+    return imageToSliceF(allocator, img);
+}
+
 fn basenameOf(path: []const u8) []const u8 {
     if (std.mem.lastIndexOfAny(u8, path, "/\\")) |idx| {
         return path[idx + 1 ..];
@@ -257,6 +314,29 @@ pub const ImageSource = union(enum) {
                 conf,
             ),
             .file_paths => |paths| buildInterpolatorFromFile(
+                allocator,
+                exec,
+                paths[idx],
+                conf,
+            ),
+        };
+    }
+
+    fn loadImageF(
+        self: ImageSource,
+        allocator: std.mem.Allocator,
+        exec: *parachunkexec.ParaChunkExecutor,
+        idx: usize,
+        conf: config.Config,
+    ) ![]buildconfig.F {
+        return switch (self) {
+            .in_memory => |imgs| loadFilteredImageFromMemoryF(
+                allocator,
+                exec,
+                imgs[idx],
+                conf,
+            ),
+            .file_paths => |paths| loadFilteredImageFromFileF(
                 allocator,
                 exec,
                 paths[idx],
@@ -352,303 +432,349 @@ fn correlate2dCore(
     );
     defer results_def_l.deinit(allocator);
 
-    var interp_ref_l = try source.loadInterp(allocator, &exec, 0, conf);
-    defer interp_ref_l.deinit(allocator);
+    const is_gpu = conf.corr_strategy == .raster_gpu or
+        conf.corr_strategy == .raster_repair_gpu;
+    if (is_gpu) {
+        if (comptime !buildconfig.gpu_enabled) {
+            return error.GpuNotEnabled;
+        }
+        if (conf.interp_routine != .bspline or
+            conf.optimizer != .icgn or
+            conf.shape_func != .affine or
+            conf.corr_crit != .znssd or
+            conf.seed_strategy != .fft_multi_win or
+            conf.incremental_cond != .off)
+        {
+            return error.UnsupportedGpuConfig;
+        }
+    }
+
+    var interp_ref_l: ?interp_mod.Interpolator = if (!is_gpu)
+        try source.loadInterp(allocator, &exec, 0, conf)
+    else
+        null;
+    defer if (interp_ref_l) |*iref| iref.deinit(allocator);
+
+    const ref_img_f: ?[]buildconfig.F = if (is_gpu)
+        try source.loadImageF(allocator, &exec, 0, conf)
+    else
+        null;
+    defer if (ref_img_f) |buf| allocator.free(buf);
 
     for (1..(num_def_img + 1)) |img_num| {
-        var interp_def_l = try source.loadInterp(allocator, &exec, img_num, conf);
-        defer interp_def_l.deinit(allocator);
-
-        if (conf.corr_strategy == .raster and conf.seed_strategy == .fft_single_win) {
-            results_def_l.reset();
-            try scans.runRaster(
-                allocator,
-                &exec,
-                &interp_ref_l,
-                &interp_def_l,
-                &ss_grid_l,
-                conf,
-                &results_def_l,
-            );
-        } else if (conf.corr_strategy == .fft_multi_win or
-            ((conf.corr_strategy == .raster or
-                conf.corr_strategy == .raster_simd or
-                conf.corr_strategy == .raster_repair or
-                conf.corr_strategy == .rast_rel_simd) and
-                conf.seed_strategy == .fft_multi_win))
-        {
-            if (shouldUpdateRef(
-                img_num,
-                &results_def_l,
-                conf.incremental_cond,
-                conf.incremental_val,
-            )) {
-                results_ref_l.copyFrom(results_def_l);
-                interp_ref_l.deinit(allocator);
-                interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
-
-                const roi_updated = try roi_update.propagateRoi(
+        if (is_gpu) {
+            if (comptime buildconfig.gpu_enabled) {
+                const def_img_f = try source.loadImageF(allocator, &exec, img_num, conf);
+                defer allocator.free(def_img_f);
+                results_def_l.reset();
+                try runGpuFrame(
                     allocator,
-                    &results_def_l,
-                    conf,
-                    &ss_grid_l,
+                    ref_img_f.?,
+                    def_img_f,
                     width,
                     height,
-                );
-                defer allocator.free(roi_updated);
-
-                if (img_num > 1) {
-                    var active_count: usize = 0;
-                    for (0..ss_grid_l.num) |ii| {
-                        if (!results_ref_l.valid_match[ii]) {
-                            ss_grid_l.active_ss[ii] = false;
-                        }
-                        if (ss_grid_l.active_ss[ii]) {
-                            active_count += 1;
-                        }
-                    }
-                    ss_grid_l.active_total = active_count;
-                }
-
-                try pyramid.rebuildForNewReference(
-                    allocator,
-                    roi_updated,
-                    &ss_grid_l,
-                    results_ref_l.u,
-                    results_ref_l.v,
-                    conf,
-                    width,
-                    height,
-                );
-            }
-
-            results_def_l.reset();
-            if (conf.corr_strategy == .fft_multi_win) {
-                try scans.runMultiwindowOnly(
-                    allocator,
-                    &exec,
-                    &interp_ref_l,
-                    &interp_def_l,
                     &pyramid,
                     conf,
-                    &results_ref_l,
-                    &results_def_l,
-                );
-            } else if (conf.corr_strategy == .rast_rel_simd) {
-                try reliability_simd.runMultiwindowRastRelSimd(
-                    allocator,
-                    &exec,
-                    &interp_ref_l,
-                    &interp_def_l,
-                    &pyramid,
-                    conf,
-                    &results_ref_l,
-                    &results_def_l,
-                );
-            } else if (conf.corr_strategy == .raster_repair) {
-                try scans.runMultiwindowRasterRepair(
-                    allocator,
-                    &exec,
-                    &interp_ref_l,
-                    &interp_def_l,
-                    &pyramid,
-                    conf,
-                    &results_ref_l,
-                    &results_def_l,
-                );
-            } else if (conf.corr_strategy == .raster_simd) {
-                try scans.runMultiwindowRasterSimd(
-                    allocator,
-                    &exec,
-                    &interp_ref_l,
-                    &interp_def_l,
-                    &pyramid,
-                    conf,
-                    &results_ref_l,
-                    &results_def_l,
-                );
-            } else {
-                try scans.runMultiwindowRasterScalar(
-                    allocator,
-                    &exec,
-                    &interp_ref_l,
-                    &interp_def_l,
-                    &pyramid,
-                    conf,
-                    &results_ref_l,
                     &results_def_l,
                 );
             }
-        } else if (conf.corr_strategy == .reliability and
-            conf.seed_strategy == .fft_single_win)
-        {
-            if (shouldUpdateRef(
-                img_num,
-                &results_def_l,
-                conf.incremental_cond,
-                conf.incremental_val,
-            )) {
-                results_ref_l.copyFrom(results_def_l);
-                interp_ref_l.deinit(allocator);
-                interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
-
-                if (img_num > 1) {
-                    var active_count: usize = 0;
-                    for (0..ss_grid_l.num) |ii| {
-                        if (!results_ref_l.valid_match[ii]) {
-                            ss_grid_l.active_ss[ii] = false;
-                        }
-                        if (ss_grid_l.active_ss[ii]) {
-                            active_count += 1;
-                        }
-                    }
-                    ss_grid_l.active_total = active_count;
-                }
-
-                for (0..ss_grid_l.num) |ii| {
-                    if (ss_grid_l.active_ss[ii]) {
-                        ss_grid_l.coords[2 * ii] += results_ref_l.u[ii];
-                        ss_grid_l.coords[2 * ii + 1] += results_ref_l.v[ii];
-                    }
-                }
-            }
-
-            results_def_l.reset();
-            try scans.runSinglewindowRg(
-                allocator,
-                &exec,
-                &interp_ref_l,
-                &interp_def_l,
-                &ss_grid_l,
-                conf,
-                snapped_seeds,
-                &results_ref_l,
-                &results_def_l,
-            );
         } else {
-            if (shouldUpdateRef(
-                img_num,
-                &results_def_l,
-                conf.incremental_cond,
-                conf.incremental_val,
-            )) {
-                results_ref_l.copyFrom(results_def_l);
-                interp_ref_l.deinit(allocator);
-                interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
+            var interp_def_l = try source.loadInterp(allocator, &exec, img_num, conf);
+            defer interp_def_l.deinit(allocator);
+            const iref_ptr = &interp_ref_l.?;
 
-                const roi_updated = try roi_update.propagateRoi(
-                    allocator,
-                    &results_def_l,
-                    conf,
-                    &ss_grid_l,
-                    width,
-                    height,
-                );
-                defer allocator.free(roi_updated);
-
-                if (img_num > 1) {
-                    var active_count: usize = 0;
-                    for (0..ss_grid_l.num) |ii| {
-                        if (!results_ref_l.valid_match[ii]) {
-                            ss_grid_l.active_ss[ii] = false;
-                        }
-                        if (ss_grid_l.active_ss[ii]) {
-                            active_count += 1;
-                        }
-                    }
-                    ss_grid_l.active_total = active_count;
-                }
-
-                try pyramid.rebuildForNewReference(
-                    allocator,
-                    roi_updated,
-                    &ss_grid_l,
-                    results_ref_l.u,
-                    results_ref_l.v,
-                    conf,
-                    width,
-                    height,
-                );
-            }
-
-            results_def_l.reset();
-            if (conf.corr_strategy == .reliability_simd) {
-                try reliability_simd.runMultiwindowRgSimd(
+            if (conf.corr_strategy == .raster and conf.seed_strategy == .fft_single_win) {
+                results_def_l.reset();
+                try scans.runRaster(
                     allocator,
                     &exec,
-                    &interp_ref_l,
+                    iref_ptr,
                     &interp_def_l,
-                    &pyramid,
+                    &ss_grid_l,
+                    conf,
+                    &results_def_l,
+                );
+            } else if (conf.corr_strategy == .fft_multi_win or
+                ((conf.corr_strategy == .raster or
+                    conf.corr_strategy == .raster_simd or
+                    conf.corr_strategy == .raster_repair or
+                    conf.corr_strategy == .rast_rel_simd) and
+                    conf.seed_strategy == .fft_multi_win))
+            {
+                if (shouldUpdateRef(
+                    img_num,
+                    &results_def_l,
+                    conf.incremental_cond,
+                    conf.incremental_val,
+                )) {
+                    results_ref_l.copyFrom(results_def_l);
+                    iref_ptr.deinit(allocator);
+                    interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
+
+                    const roi_updated = try roi_update.propagateRoi(
+                        allocator,
+                        &results_def_l,
+                        conf,
+                        &ss_grid_l,
+                        width,
+                        height,
+                    );
+                    defer allocator.free(roi_updated);
+
+                    if (img_num > 1) {
+                        var active_count: usize = 0;
+                        for (0..ss_grid_l.num) |ii| {
+                            if (!results_ref_l.valid_match[ii]) {
+                                ss_grid_l.active_ss[ii] = false;
+                            }
+                            if (ss_grid_l.active_ss[ii]) {
+                                active_count += 1;
+                            }
+                        }
+                        ss_grid_l.active_total = active_count;
+                    }
+
+                    try pyramid.rebuildForNewReference(
+                        allocator,
+                        roi_updated,
+                        &ss_grid_l,
+                        results_ref_l.u,
+                        results_ref_l.v,
+                        conf,
+                        width,
+                        height,
+                    );
+                }
+
+                results_def_l.reset();
+                if (conf.corr_strategy == .fft_multi_win) {
+                    try scans.runMultiwindowOnly(
+                        allocator,
+                        &exec,
+                        &interp_ref_l.?,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    );
+                } else if (conf.corr_strategy == .rast_rel_simd) {
+                    try reliability_simd.runMultiwindowRastRelSimd(
+                        allocator,
+                        &exec,
+                        &interp_ref_l.?,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    );
+                } else if (conf.corr_strategy == .raster_repair) {
+                    try scans.runMultiwindowRasterRepair(
+                        allocator,
+                        &exec,
+                        &interp_ref_l.?,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    );
+                } else if (conf.corr_strategy == .raster_simd) {
+                    try scans.runMultiwindowRasterSimd(
+                        allocator,
+                        &exec,
+                        &interp_ref_l.?,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    );
+                } else {
+                    try scans.runMultiwindowRasterScalar(
+                        allocator,
+                        &exec,
+                        &interp_ref_l.?,
+                        &interp_def_l,
+                        &pyramid,
+                        conf,
+                        &results_ref_l,
+                        &results_def_l,
+                    );
+                }
+            } else if (conf.corr_strategy == .reliability and
+                conf.seed_strategy == .fft_single_win)
+            {
+                if (shouldUpdateRef(
+                    img_num,
+                    &results_def_l,
+                    conf.incremental_cond,
+                    conf.incremental_val,
+                )) {
+                    results_ref_l.copyFrom(results_def_l);
+                    iref_ptr.deinit(allocator);
+                    interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
+
+                    if (img_num > 1) {
+                        var active_count: usize = 0;
+                        for (0..ss_grid_l.num) |ii| {
+                            if (!results_ref_l.valid_match[ii]) {
+                                ss_grid_l.active_ss[ii] = false;
+                            }
+                            if (ss_grid_l.active_ss[ii]) {
+                                active_count += 1;
+                            }
+                        }
+                        ss_grid_l.active_total = active_count;
+                    }
+
+                    for (0..ss_grid_l.num) |ii| {
+                        if (ss_grid_l.active_ss[ii]) {
+                            ss_grid_l.coords[2 * ii] += results_ref_l.u[ii];
+                            ss_grid_l.coords[2 * ii + 1] += results_ref_l.v[ii];
+                        }
+                    }
+                }
+
+                results_def_l.reset();
+                try scans.runSinglewindowRg(
+                    allocator,
+                    &exec,
+                    &interp_ref_l.?,
+                    &interp_def_l,
+                    &ss_grid_l,
                     conf,
                     snapped_seeds,
                     &results_ref_l,
                     &results_def_l,
                 );
             } else {
-                switch (conf.corr_strategy) {
-                    .raster => try scans.runMultiwindowRasterScalar(
+                if (shouldUpdateRef(
+                    img_num,
+                    &results_def_l,
+                    conf.incremental_cond,
+                    conf.incremental_val,
+                )) {
+                    results_ref_l.copyFrom(results_def_l);
+                    iref_ptr.deinit(allocator);
+                    interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
+
+                    const roi_updated = try roi_update.propagateRoi(
                         allocator,
-                        &exec,
-                        &interp_ref_l,
-                        &interp_def_l,
-                        &pyramid,
-                        conf,
-                        &results_ref_l,
                         &results_def_l,
-                    ),
-                    .raster_simd => try scans.runMultiwindowRasterSimd(
-                        allocator,
-                        &exec,
-                        &interp_ref_l,
-                        &interp_def_l,
-                        &pyramid,
                         conf,
-                        &results_ref_l,
-                        &results_def_l,
-                    ),
-                    .raster_repair => try scans.runMultiwindowRasterRepair(
+                        &ss_grid_l,
+                        width,
+                        height,
+                    );
+                    defer allocator.free(roi_updated);
+
+                    if (img_num > 1) {
+                        var active_count: usize = 0;
+                        for (0..ss_grid_l.num) |ii| {
+                            if (!results_ref_l.valid_match[ii]) {
+                                ss_grid_l.active_ss[ii] = false;
+                            }
+                            if (ss_grid_l.active_ss[ii]) {
+                                active_count += 1;
+                            }
+                        }
+                        ss_grid_l.active_total = active_count;
+                    }
+
+                    try pyramid.rebuildForNewReference(
                         allocator,
-                        &exec,
-                        &interp_ref_l,
-                        &interp_def_l,
-                        &pyramid,
+                        roi_updated,
+                        &ss_grid_l,
+                        results_ref_l.u,
+                        results_ref_l.v,
                         conf,
-                        &results_ref_l,
-                        &results_def_l,
-                    ),
-                    .rast_rel_simd => try reliability_simd.runMultiwindowRastRelSimd(
+                        width,
+                        height,
+                    );
+                }
+
+                results_def_l.reset();
+                if (conf.corr_strategy == .reliability_simd) {
+                    try reliability_simd.runMultiwindowRgSimd(
                         allocator,
                         &exec,
-                        &interp_ref_l,
-                        &interp_def_l,
-                        &pyramid,
-                        conf,
-                        &results_ref_l,
-                        &results_def_l,
-                    ),
-                    .reliability_simd => try reliability_simd.runMultiwindowRgSimd(
-                        allocator,
-                        &exec,
-                        &interp_ref_l,
-                        &interp_def_l,
-                        &pyramid,
-                        conf,
-                        snapped_seeds,
-                        &results_ref_l,
-                        &results_def_l,
-                    ),
-                    .reliability => try scans.runMultiwindowRg(
-                        allocator,
-                        &exec,
-                        &interp_ref_l,
+                        &interp_ref_l.?,
                         &interp_def_l,
                         &pyramid,
                         conf,
                         snapped_seeds,
                         &results_ref_l,
                         &results_def_l,
-                    ),
-                    .fft_multi_win => unreachable,
+                    );
+                } else {
+                    switch (conf.corr_strategy) {
+                        .raster => try scans.runMultiwindowRasterScalar(
+                            allocator,
+                            &exec,
+                            &interp_ref_l.?,
+                            &interp_def_l,
+                            &pyramid,
+                            conf,
+                            &results_ref_l,
+                            &results_def_l,
+                        ),
+                        .raster_simd => try scans.runMultiwindowRasterSimd(
+                            allocator,
+                            &exec,
+                            &interp_ref_l.?,
+                            &interp_def_l,
+                            &pyramid,
+                            conf,
+                            &results_ref_l,
+                            &results_def_l,
+                        ),
+                        .raster_repair => try scans.runMultiwindowRasterRepair(
+                            allocator,
+                            &exec,
+                            &interp_ref_l.?,
+                            &interp_def_l,
+                            &pyramid,
+                            conf,
+                            &results_ref_l,
+                            &results_def_l,
+                        ),
+                        .rast_rel_simd => try reliability_simd.runMultiwindowRastRelSimd(
+                            allocator,
+                            &exec,
+                            &interp_ref_l.?,
+                            &interp_def_l,
+                            &pyramid,
+                            conf,
+                            &results_ref_l,
+                            &results_def_l,
+                        ),
+                        .reliability_simd => try reliability_simd.runMultiwindowRgSimd(
+                            allocator,
+                            &exec,
+                            &interp_ref_l.?,
+                            &interp_def_l,
+                            &pyramid,
+                            conf,
+                            snapped_seeds,
+                            &results_ref_l,
+                            &results_def_l,
+                        ),
+                        .reliability => try scans.runMultiwindowRg(
+                            allocator,
+                            &exec,
+                            &interp_ref_l.?,
+                            &interp_def_l,
+                            &pyramid,
+                            conf,
+                            snapped_seeds,
+                            &results_ref_l,
+                            &results_def_l,
+                        ),
+                        .raster_gpu, .raster_repair_gpu => unreachable,
+                        .fft_multi_win => unreachable,
+                    }
                 }
             }
         }
@@ -788,7 +914,10 @@ fn correlate3dCore(
     conf: config.Config,
 ) !results_mod.DicResults {
     const t_total_0 = std.Io.Clock.awake.now(io);
-    if (conf.corr_strategy == .fft_multi_win) {
+    if (conf.corr_strategy == .fft_multi_win or
+        conf.corr_strategy == .raster_gpu or
+        conf.corr_strategy == .raster_repair_gpu)
+    {
         return error.UnsupportedIncrementalMethod;
     }
     try config.validateConfig(conf, width, height, roi_mask);
@@ -1179,6 +1308,7 @@ fn correlate3dCore(
                         &results_ref_l,
                         &results_def_l,
                     ),
+                    .raster_gpu, .raster_repair_gpu => unreachable,
                     .fft_multi_win => unreachable,
                 }
                 switch (conf.stereo_seed_strategy) {
@@ -1337,6 +1467,7 @@ fn correlate3dCore(
                                 finest.v,
                                 &results_def_r,
                             ),
+                            .raster_gpu, .raster_repair_gpu => unreachable,
                             .fft_multi_win => unreachable,
                         }
                     },
@@ -1381,4 +1512,161 @@ fn correlate3dCore(
     ) / 1e6;
     printFooter(conf.print_level, total_ms);
     return out_results;
+}
+
+fn runGpuFrame(
+    allocator: std.mem.Allocator,
+    img_ref: []const buildconfig.F,
+    img_def: []const buildconfig.F,
+    width: usize,
+    height: usize,
+    pyramid: *const multiwindow_mod.MultiwindowPyramid,
+    conf: config.Config,
+    results_def: *results_mod.ResultArrays,
+) !void {
+    if (comptime !buildconfig.gpu_enabled) {
+        return error.GpuNotEnabled;
+    } else {
+        const felix_hip = @import("felix_hip");
+        const F = buildconfig.F;
+
+        const num_levels = pyramid.levels.items.len;
+        const level_descs = try allocator.alloc(felix_hip.MwLevelDesc, num_levels);
+        defer allocator.free(level_descs);
+
+        // Allocate f32 coordinate conversions only when F == f32.
+        const coords_f32_list: ?[][]f32 = if (F == f32)
+            try allocator.alloc([]f32, num_levels)
+        else
+            null;
+        var coords_inited: usize = 0;
+        defer if (coords_f32_list) |list| {
+            for (0..coords_inited) |ii| {
+                allocator.free(list[ii]);
+            }
+            allocator.free(list);
+        };
+
+        for (pyramid.levels.items, 0..) |*lvl, ii| {
+            const coords_slice: []const F = if (F == f64)
+                lvl.grid.coords
+            else blk: {
+                const cbuf = try allocator.alloc(f32, lvl.grid.coords.len);
+                for (lvl.grid.coords, 0..) |val, jj| {
+                    cbuf[jj] = @floatCast(val);
+                }
+                coords_f32_list.?[ii] = cbuf;
+                coords_inited += 1;
+                break :blk cbuf;
+            };
+            const active_u8: []const u8 = @ptrCast(lvl.grid.active_ss);
+            const seed_idx_flat: ?[]const i32 = if (ii > 0 and lvl.seed_idx.len > 0)
+                @as([*]const i32, @ptrCast(lvl.seed_idx.ptr))[0..(lvl.seed_idx.len * 4)]
+            else
+                null;
+            level_descs[ii] = .{
+                .num_ss = lvl.grid.num,
+                .grid_nx = @intCast(lvl.grid.num_ss_x),
+                .grid_ny = @intCast(lvl.grid.num_ss_y),
+                .step = lvl.grid.step,
+                .ss_size = lvl.grid.size_x,
+                .search_area = pyramid.mwconf.search_area[ii],
+                .coords = coords_slice,
+                .active_ss = active_u8,
+                .mask = lvl.grid.mask,
+                .seed_count = if (ii > 0) lvl.seed_count else null,
+                .seed_idx = seed_idx_flat,
+            };
+        }
+
+        const finest = &pyramid.levels.items[num_levels - 1];
+        const num_ss = finest.grid.num;
+        if (num_ss == 0) {
+            return;
+        }
+
+        const out_u = try allocator.alloc(F, num_ss);
+        defer allocator.free(out_u);
+        const out_v = try allocator.alloc(F, num_ss);
+        defer allocator.free(out_v);
+        const out_cost = try allocator.alloc(F, num_ss);
+        defer allocator.free(out_cost);
+        const out_ftol = try allocator.alloc(F, num_ss);
+        defer allocator.free(out_ftol);
+        const out_xtol = try allocator.alloc(F, num_ss);
+        defer allocator.free(out_xtol);
+        const out_iter = try allocator.alloc(i32, num_ss);
+        defer allocator.free(out_iter);
+        const out_conv = try allocator.alloc(u8, num_ss);
+        defer allocator.free(out_conv);
+        const out_valid = try allocator.alloc(u8, num_ss);
+        defer allocator.free(out_valid);
+        const out_p = try allocator.alloc(F, 6 * num_ss);
+        defer allocator.free(out_p);
+
+        var gpu_res = felix_hip.RasterResults{
+            .u = out_u,
+            .v = out_v,
+            .cost = out_cost,
+            .ftol = out_ftol,
+            .xtol = out_xtol,
+            .iter = out_iter,
+            .converged = out_conv,
+            .valid_match = out_valid,
+            .p = out_p,
+        };
+
+        const oof_policy: i32 = switch (conf.out_of_frame) {
+            .none => 0,
+            .skip_centre => 1,
+            .skip_full_subset => 2,
+        };
+
+        const raster_cfg = felix_hip.RasterConfig{
+            .px_hori = @intCast(width),
+            .px_vert = @intCast(height),
+            .ss_size = conf.subset_size,
+            .max_iter = conf.max_iter,
+            .out_of_frame_policy = oof_policy,
+            .fft_filter = pyramid.mwconf.fft_filter,
+            .fft_filter_radius = pyramid.mwconf.fft_filter_radius,
+            .precision = @floatCast(conf.precision),
+            .threshold = @floatCast(conf.threshold),
+            .fft_filter_threshold = @floatCast(pyramid.mwconf.fft_filter_threshold),
+            .fft_filter_corr_power = @floatCast(pyramid.mwconf.fft_filter_corr_power),
+        };
+
+        const do_repair = conf.corr_strategy == .raster_repair_gpu;
+        const finest_neigh_flat: ?[]const i32 = if (do_repair and finest.grid.neigh.len > 0)
+            @as([*]const i32, @ptrCast(finest.grid.neigh.ptr))[0..(finest.grid.neigh.len * 4)]
+        else
+            null;
+
+        try felix_hip.runRaster(
+            allocator,
+            img_ref,
+            img_def,
+            raster_cfg,
+            level_descs,
+            do_repair,
+            if (do_repair) finest.grid.neigh_count else null,
+            finest_neigh_flat,
+            &gpu_res,
+        );
+
+        for (0..num_ss) |ss| {
+            results_def.u[ss] = @floatCast(out_u[ss]);
+            results_def.v[ss] = @floatCast(out_v[ss]);
+            results_def.cost[ss] = @floatCast(out_cost[ss]);
+            results_def.ftol[ss] = @floatCast(out_ftol[ss]);
+            results_def.xtol[ss] = @floatCast(out_xtol[ss]);
+            results_def.niter[ss] = out_iter[ss];
+            results_def.conv[ss] = out_conv[ss] != 0;
+            results_def.valid_match[ss] = out_valid[ss] != 0;
+            const p_base = ss * 6;
+            for (0..6) |kk| {
+                results_def.p[p_base + kk] = @floatCast(out_p[p_base + kk]);
+            }
+        }
+    }
 }

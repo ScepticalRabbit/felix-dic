@@ -14,6 +14,7 @@ const interp_simd = @import("interp_simd.zig");
 const optimizer_mod = @import("optimizer.zig");
 const shapefunc = @import("shapefunc.zig");
 
+const F = buildconfig.F;
 const S = buildconfig.S;
 const VecSF = buildconfig.VecSF;
 const VecSB = buildconfig.VecSB;
@@ -257,21 +258,28 @@ pub const OptimizerSimd = struct {
         interp_ref: *const interp_mod.Interpolator,
         interp_def: *const interp_mod.Interpolator,
     ) [S]optimizer_mod.OptResult {
+        @setEvalBranchQuota(4000);
         const N = comptime config.numShapeParams(SHAPE);
         const num_px = self.num_px;
-        const n_f: VecSF = @splat(@as(f64, @floatFromInt(num_px)));
+        const n_f: VecSF = @splat(@as(F, @floatFromInt(num_px)));
         const zero: VecSF = @splat(0.0);
         const eps: VecSF = @splat(1e-15);
 
-        const cx_v: VecSF = cx_arr;
-        const cy_v: VecSF = cy_arr;
+        var cx_f: [S]F = undefined;
+        var cy_f: [S]F = undefined;
+        inline for (0..S) |ll| {
+            cx_f[ll] = @floatCast(cx_arr[ll]);
+            cy_f[ll] = @floatCast(cy_arr[ll]);
+        }
+        const cx_v: VecSF = cx_f;
+        const cy_v: VecSF = cy_f;
 
         // 1. Sample reference subset values and gradients in 8-wide SIMD.
         var f_sum: VecSF = zero;
         var f_sq_sum: VecSF = zero;
         for (0..num_px) |pp| {
-            const lx_v: VecSF = @splat(self.local_x[pp]);
-            const ly_v: VecSF = @splat(self.local_y[pp]);
+            const lx_v: VecSF = @splat(@as(F, @floatCast(self.local_x[pp])));
+            const ly_v: VecSF = @splat(@as(F, @floatCast(self.local_y[pp])));
             const sample = interp_simd.evalAndDerivsVec(
                 interp_ref,
                 cx_v + lx_v,
@@ -310,8 +318,8 @@ pub const OptimizerSimd = struct {
         for (0..num_px) |pp| {
             const dx_v = self.f_dx[pp];
             const dy_v = self.f_dy[pp];
-            const lx_v: VecSF = @splat(self.local_x[pp]);
-            const ly_v: VecSF = @splat(self.local_y[pp]);
+            const lx_v: VecSF = @splat(@as(F, @floatCast(self.local_x[pp])));
+            const ly_v: VecSF = @splat(@as(F, @floatCast(self.local_y[pp])));
 
             var sd_px: [N]VecSF = undefined;
             if (comptime SHAPE == .rigid) {
@@ -364,9 +372,9 @@ pub const OptimizerSimd = struct {
             var h_mat = lagomath.Mat(N, N, f64).initZeros();
             inline for (0..N) |rr| {
                 inline for (rr..N) |cc| {
-                    const h_lanes: [S]f64 = hess[rr][cc];
-                    h_mat.mat[rr][cc] = h_lanes[ll];
-                    h_mat.mat[cc][rr] = h_lanes[ll];
+                    const h_lanes: [S]F = hess[rr][cc];
+                    h_mat.mat[rr][cc] = @floatCast(h_lanes[ll]);
+                    h_mat.mat[cc][rr] = @floatCast(h_lanes[ll]);
                 }
             }
             if (lagomath.linsolve.factorCholeskyStack(N, f64, h_mat)) |cf| {
@@ -381,16 +389,16 @@ pub const OptimizerSimd = struct {
         // 4. Initialize parameters p[N] in VecSF.
         var p_vec: [N]VecSF = @splat(zero);
         inline for (0..N) |kk| {
-            var lane_vals: [S]f64 = undefined;
+            var lane_vals: [S]F = undefined;
             inline for (0..S) |ll| {
-                lane_vals[ll] = init_p[ll][kk];
+                lane_vals[ll] = @floatCast(init_p[ll][kk]);
             }
             p_vec[kk] = lane_vals;
         }
 
-        const f_mean_lanes: [S]f64 = f_mean;
-        const f_var_lanes: [S]f64 = f_var;
-        const f_norm_lanes: [S]f64 = f_norm;
+        const f_mean_lanes: [S]F = f_mean;
+        const f_var_lanes: [S]F = f_var;
+        const f_norm_lanes: [S]F = f_norm;
 
         var iters: [S]i32 = @splat(0);
         var conv_arr: [S]bool = @splat(false);
@@ -414,8 +422,8 @@ pub const OptimizerSimd = struct {
             var g_sum: VecSF = zero;
             var g_sq_sum: VecSF = zero;
             for (0..num_px) |pp| {
-                const lx_v: VecSF = @splat(self.local_x[pp]);
-                const ly_v: VecSF = @splat(self.local_y[pp]);
+                const lx_v: VecSF = @splat(@as(F, @floatCast(self.local_x[pp])));
+                const ly_v: VecSF = @splat(@as(F, @floatCast(self.local_y[pp])));
 
                 var wx: VecSF = undefined;
                 var wy: VecSF = undefined;
@@ -458,7 +466,7 @@ pub const OptimizerSimd = struct {
                 .znssd, .nssd => @sqrt(g_var),
                 .ssd => @splat(1.0),
             };
-            const safe_g_norm = @select(f64, g_norm > eps, g_norm, @as(VecSF, @splat(1.0)));
+            const safe_g_norm = @select(F, g_norm > eps, g_norm, @as(VecSF, @splat(1.0)));
             const ratio: VecSF = switch (self.corr_crit) {
                 .znssd, .nssd => f_norm / safe_g_norm,
                 .ssd => @splat(1.0),
@@ -482,15 +490,25 @@ pub const OptimizerSimd = struct {
                     @as(VecSF, @splat(0.5)) * (ssd_v / @max(f_var, eps)),
                 .ssd => ssd_v,
             };
-            var cost_lanes: [S]f64 = cost_v;
-            const g_norm_lanes: [S]f64 = g_norm;
+            const cost_lanes_f: [S]F = cost_v;
+            var cost_lanes: [S]f64 = undefined;
+            const g_norm_lanes_f: [S]F = g_norm;
+            var g_norm_lanes: [S]f64 = undefined;
+            inline for (0..S) |ll| {
+                cost_lanes[ll] = @floatCast(cost_lanes_f[ll]);
+                g_norm_lanes[ll] = @floatCast(g_norm_lanes_f[ll]);
+            }
 
             // Solve H * dp = -grad and compose inverse per active lane.
             var p_lanes: [N][S]f64 = undefined;
             var grad_lanes: [N][S]f64 = undefined;
             inline for (0..N) |kk| {
-                p_lanes[kk] = p_vec[kk];
-                grad_lanes[kk] = grad[kk];
+                const pv_f: [S]F = p_vec[kk];
+                const gv_f: [S]F = grad[kk];
+                inline for (0..S) |ll| {
+                    p_lanes[kk][ll] = @floatCast(pv_f[ll]);
+                    grad_lanes[kk][ll] = @floatCast(gv_f[ll]);
+                }
             }
 
             for (0..S) |ll| {
@@ -623,21 +641,25 @@ pub const OptimizerSimd = struct {
             }
 
             inline for (0..N) |kk| {
-                p_vec[kk] = p_lanes[kk];
+                var pv_f: [S]F = undefined;
+                inline for (0..S) |ll| {
+                    pv_f[ll] = @floatCast(p_lanes[kk][ll]);
+                }
+                p_vec[kk] = pv_f;
             }
         }
 
         // Assemble OptResult for each of the S lanes.
         var out: [S]optimizer_mod.OptResult = undefined;
-        var p_final: [N][S]f64 = undefined;
+        var p_final: [N][S]F = undefined;
         inline for (0..N) |kk| {
             p_final[kk] = p_vec[kk];
         }
         for (0..S) |ll| {
             var res = optimizer_mod.OptResult{};
             res.iter = iters[ll];
-            res.u = p_final[0][ll];
-            res.v = p_final[1][ll];
+            res.u = @floatCast(p_final[0][ll]);
+            res.v = @floatCast(p_final[1][ll]);
             res.cost = final_cost[ll];
             res.ftol = last_ftol[ll];
             res.xtol = last_xtol[ll];
@@ -645,7 +667,7 @@ pub const OptimizerSimd = struct {
             res.valid_match = conv_arr[ll] and
                 (self.corr_crit == .ssd or final_cost[ll] >= self.threshold);
             inline for (0..N) |kk| {
-                res.p[kk] = p_final[kk][ll];
+                res.p[kk] = @floatCast(p_final[kk][ll]);
             }
             out[ll] = res;
         }

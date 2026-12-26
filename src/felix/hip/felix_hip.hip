@@ -1,0 +1,950 @@
+#include "felix_hip.h"
+#include "bspline_hip.hpp"
+#include "icgn_hip.hpp"
+#include "multiwindow_hip.hpp"
+
+#include <hip/hip_runtime.h>
+#include <hipfft/hipfft.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+
+namespace felix_hip {
+
+template <typename T>
+__global__ void smokeAddKernel(
+    const T* __restrict__ lhs,
+    const T* __restrict__ rhs,
+    T* __restrict__ out,
+    size_t count
+) {
+    const size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (idx < count) {
+        out[idx] = lhs[idx] + rhs[idx];
+    }
+}
+
+template <typename T>
+int smokeAddImpl(const T* lhs, const T* rhs, T* out, size_t count) {
+    if (count == 0) {
+        return FELIX_HIP_OK;
+    }
+    if (lhs == nullptr || rhs == nullptr || out == nullptr) {
+        return FELIX_HIP_ERR_INVALID_ARG;
+    }
+    const size_t bytes = count * sizeof(T);
+    T* d_lhs = nullptr;
+    T* d_rhs = nullptr;
+    T* d_out = nullptr;
+
+    if (hipMalloc(&d_lhs, bytes) != hipSuccess) {
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+    if (hipMalloc(&d_rhs, bytes) != hipSuccess) {
+        (void)hipFree(d_lhs);
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+    if (hipMalloc(&d_out, bytes) != hipSuccess) {
+        (void)hipFree(d_rhs);
+        (void)hipFree(d_lhs);
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+
+    int status = FELIX_HIP_OK;
+    if (hipMemcpy(d_lhs, lhs, bytes, hipMemcpyHostToDevice) != hipSuccess ||
+        hipMemcpy(d_rhs, rhs, bytes, hipMemcpyHostToDevice) != hipSuccess) {
+        status = FELIX_HIP_ERR_RUNTIME;
+    }
+
+    if (status == FELIX_HIP_OK) {
+        const unsigned int block_size = 256;
+        const unsigned int grid_size =
+            static_cast<unsigned int>((count + block_size - 1) / block_size);
+        hipLaunchKernelGGL(
+            smokeAddKernel<T>,
+            dim3(grid_size),
+            dim3(block_size),
+            0,
+            0,
+            d_lhs,
+            d_rhs,
+            d_out,
+            count
+        );
+        if (hipGetLastError() != hipSuccess ||
+            hipDeviceSynchronize() != hipSuccess ||
+            hipMemcpy(out, d_out, bytes, hipMemcpyDeviceToHost) != hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+    }
+
+    (void)hipFree(d_out);
+    (void)hipFree(d_rhs);
+    (void)hipFree(d_lhs);
+    return status;
+}
+
+template <typename T>
+int smokeFftImpl(size_t rows, size_t cols, const T* input, T* roundtrip_out) {
+    if (rows == 0 || cols == 0 || input == nullptr || roundtrip_out == nullptr) {
+        return FELIX_HIP_ERR_INVALID_ARG;
+    }
+    using Traits = HipFftTraits<T>;
+    using Complex = typename Traits::Complex;
+
+    const size_t real_count = rows * cols;
+    const size_t freq_cols = cols / 2 + 1;
+    const size_t freq_count = rows * freq_cols;
+
+    T* d_in = nullptr;
+    Complex* d_freq = nullptr;
+    T* d_out = nullptr;
+
+    if (hipMalloc(&d_in, real_count * sizeof(T)) != hipSuccess) {
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+    if (hipMalloc(&d_freq, freq_count * sizeof(Complex)) != hipSuccess) {
+        (void)hipFree(d_in);
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+    if (hipMalloc(&d_out, real_count * sizeof(T)) != hipSuccess) {
+        (void)hipFree(d_freq);
+        (void)hipFree(d_in);
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+
+    int status = FELIX_HIP_OK;
+    hipfftHandle plan_fwd = 0;
+    hipfftHandle plan_inv = 0;
+    bool has_fwd = false;
+    bool has_inv = false;
+
+    int dims[2] = { static_cast<int>(rows), static_cast<int>(cols) };
+    if (hipMemcpy(d_in, input, real_count * sizeof(T), hipMemcpyHostToDevice) != hipSuccess) {
+        status = FELIX_HIP_ERR_RUNTIME;
+    }
+    if (status == FELIX_HIP_OK) {
+        if (hipfftPlanMany(
+                &plan_fwd,
+                2,
+                dims,
+                nullptr,
+                1,
+                static_cast<int>(real_count),
+                nullptr,
+                1,
+                static_cast<int>(freq_count),
+                Traits::kR2C,
+                1
+            ) != HIPFFT_SUCCESS) {
+            status = FELIX_HIP_ERR_FFT;
+        } else {
+            has_fwd = true;
+        }
+    }
+    if (status == FELIX_HIP_OK) {
+        if (hipfftPlanMany(
+                &plan_inv,
+                2,
+                dims,
+                nullptr,
+                1,
+                static_cast<int>(freq_count),
+                nullptr,
+                1,
+                static_cast<int>(real_count),
+                Traits::kC2R,
+                1
+            ) != HIPFFT_SUCCESS) {
+            status = FELIX_HIP_ERR_FFT;
+        } else {
+            has_inv = true;
+        }
+    }
+    if (status == FELIX_HIP_OK) {
+        if (Traits::execR2C(plan_fwd, d_in, d_freq) != HIPFFT_SUCCESS ||
+            Traits::execC2R(plan_inv, d_freq, d_out) != HIPFFT_SUCCESS) {
+            status = FELIX_HIP_ERR_FFT;
+        }
+    }
+    if (status == FELIX_HIP_OK) {
+        if (hipDeviceSynchronize() != hipSuccess ||
+            hipMemcpy(
+                roundtrip_out,
+                d_out,
+                real_count * sizeof(T),
+                hipMemcpyDeviceToHost
+            ) != hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+    }
+
+    if (has_inv) (void)hipfftDestroy(plan_inv);
+    if (has_fwd) (void)hipfftDestroy(plan_fwd);
+    (void)hipFree(d_out);
+    (void)hipFree(d_freq);
+    (void)hipFree(d_in);
+    return status;
+}
+
+template <typename T>
+int bsplinePrefilterHostImpl(
+    size_t width,
+    size_t height,
+    const T* img_in,
+    T* coeff_padded_out
+) {
+    if (width == 0 || height == 0 || img_in == nullptr || coeff_padded_out == nullptr) {
+        return FELIX_HIP_ERR_INVALID_ARG;
+    }
+    const size_t img_bytes = width * height * sizeof(T);
+    const size_t padded_bytes = (width + 4) * (height + 4) * sizeof(T);
+
+    T* d_img = nullptr;
+    T* d_coeff = nullptr;
+    if (hipMalloc(&d_img, img_bytes) != hipSuccess) {
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+    if (hipMalloc(&d_coeff, padded_bytes) != hipSuccess) {
+        (void)hipFree(d_img);
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+
+    int status = FELIX_HIP_OK;
+    if (hipMemcpy(d_img, img_in, img_bytes, hipMemcpyHostToDevice) != hipSuccess) {
+        status = FELIX_HIP_ERR_RUNTIME;
+    }
+    if (status == FELIX_HIP_OK) {
+        if (launchBsplinePrefilter<T>(
+                d_img,
+                d_coeff,
+                static_cast<int>(width),
+                static_cast<int>(height)
+            ) != hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+    }
+    if (status == FELIX_HIP_OK) {
+        if (hipDeviceSynchronize() != hipSuccess ||
+            hipMemcpy(coeff_padded_out, d_coeff, padded_bytes, hipMemcpyDeviceToHost) !=
+                hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+    }
+
+    (void)hipFree(d_coeff);
+    (void)hipFree(d_img);
+    return status;
+}
+
+template <typename T>
+int uploadAndPrefilterPair(
+    const T* img_ref,
+    const T* img_def,
+    int px_hori,
+    int px_vert,
+    T** d_coeff_ref_out,
+    T** d_coeff_def_out
+) {
+    const size_t img_bytes = static_cast<size_t>(px_hori) * static_cast<size_t>(px_vert) * sizeof(T);
+    const size_t padded_bytes =
+        static_cast<size_t>(px_hori + 4) * static_cast<size_t>(px_vert + 4) * sizeof(T);
+
+    T* d_img = nullptr;
+    T* d_coeff_ref = nullptr;
+    T* d_coeff_def = nullptr;
+
+    if (hipMalloc(&d_img, img_bytes) != hipSuccess ||
+        hipMalloc(&d_coeff_ref, padded_bytes) != hipSuccess ||
+        hipMalloc(&d_coeff_def, padded_bytes) != hipSuccess) {
+        if (d_coeff_def) (void)hipFree(d_coeff_def);
+        if (d_coeff_ref) (void)hipFree(d_coeff_ref);
+        if (d_img) (void)hipFree(d_img);
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+
+    int status = FELIX_HIP_OK;
+    if (hipMemcpy(d_img, img_ref, img_bytes, hipMemcpyHostToDevice) != hipSuccess ||
+        launchBsplinePrefilter<T>(d_img, d_coeff_ref, px_hori, px_vert) != hipSuccess ||
+        hipMemcpy(d_img, img_def, img_bytes, hipMemcpyHostToDevice) != hipSuccess ||
+        launchBsplinePrefilter<T>(d_img, d_coeff_def, px_hori, px_vert) != hipSuccess) {
+        status = FELIX_HIP_ERR_RUNTIME;
+    }
+
+    (void)hipFree(d_img);
+    if (status != FELIX_HIP_OK) {
+        (void)hipFree(d_coeff_def);
+        (void)hipFree(d_coeff_ref);
+        return status;
+    }
+    *d_coeff_ref_out = d_coeff_ref;
+    *d_coeff_def_out = d_coeff_def;
+    return FELIX_HIP_OK;
+}
+
+template <typename T, typename CLevelT, typename CCfgT>
+int multiwindowHostImpl(
+    const T* img_ref,
+    const T* img_def,
+    const CCfgT* cfg,
+    const CLevelT* c_levels,
+    size_t num_levels,
+    T* finest_u_out,
+    T* finest_v_out
+) {
+    if (img_ref == nullptr || img_def == nullptr || cfg == nullptr ||
+        c_levels == nullptr || num_levels == 0 ||
+        finest_u_out == nullptr || finest_v_out == nullptr) {
+        return FELIX_HIP_ERR_INVALID_ARG;
+    }
+
+    T* d_coeff_ref = nullptr;
+    T* d_coeff_def = nullptr;
+    int status = uploadAndPrefilterPair<T>(
+        img_ref,
+        img_def,
+        cfg->px_hori,
+        cfg->px_vert,
+        &d_coeff_ref,
+        &d_coeff_def
+    );
+    if (status != FELIX_HIP_OK) {
+        return status;
+    }
+
+    MwLevelHostDesc<T>* levels = static_cast<MwLevelHostDesc<T>*>(
+        std::malloc(num_levels * sizeof(MwLevelHostDesc<T>))
+    );
+    if (levels == nullptr) {
+        (void)hipFree(d_coeff_def);
+        (void)hipFree(d_coeff_ref);
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+    for (size_t ii = 0; ii < num_levels; ++ii) {
+        levels[ii] = MwLevelHostDesc<T>{
+            c_levels[ii].num_ss,
+            c_levels[ii].grid_nx,
+            c_levels[ii].grid_ny,
+            c_levels[ii].step,
+            c_levels[ii].ss_size,
+            c_levels[ii].search_area,
+            c_levels[ii].coords,
+            c_levels[ii].active_ss,
+            c_levels[ii].mask,
+            c_levels[ii].seed_count,
+            c_levels[ii].seed_idx,
+        };
+    }
+
+    T* d_finest_u = nullptr;
+    T* d_finest_v = nullptr;
+    T* d_finest_coords = nullptr;
+    uint8_t* d_finest_active = nullptr;
+
+    status = runMultiwindowOnDevice<T>(
+        d_coeff_ref,
+        d_coeff_def,
+        cfg->px_hori,
+        cfg->px_vert,
+        levels,
+        num_levels,
+        cfg->fft_filter != 0,
+        cfg->fft_filter_threshold,
+        cfg->fft_filter_radius,
+        cfg->fft_filter_corr_power,
+        &d_finest_u,
+        &d_finest_v,
+        &d_finest_coords,
+        &d_finest_active
+    );
+    std::free(levels);
+
+    const size_t finest_num = c_levels[num_levels - 1].num_ss;
+    if (status == FELIX_HIP_OK && finest_num > 0) {
+        if (hipDeviceSynchronize() != hipSuccess ||
+            hipMemcpy(finest_u_out, d_finest_u, finest_num * sizeof(T), hipMemcpyDeviceToHost) !=
+                hipSuccess ||
+            hipMemcpy(finest_v_out, d_finest_v, finest_num * sizeof(T), hipMemcpyDeviceToHost) !=
+                hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+    }
+
+    if (d_finest_active) (void)hipFree(d_finest_active);
+    if (d_finest_coords) (void)hipFree(d_finest_coords);
+    if (d_finest_v) (void)hipFree(d_finest_v);
+    if (d_finest_u) (void)hipFree(d_finest_u);
+    (void)hipFree(d_coeff_def);
+    (void)hipFree(d_coeff_ref);
+    return status;
+}
+
+template <typename T, typename CLevelT, typename CCfgT, typename CResT>
+int rasterPipelineImpl(
+    const T* img_ref,
+    const T* img_def,
+    const CCfgT* cfg,
+    const CLevelT* c_levels,
+    size_t num_levels,
+    bool do_repair,
+    const uint8_t* finest_neigh_count,
+    const int32_t* finest_neigh,
+    CResT* results_out
+) {
+    if (img_ref == nullptr || img_def == nullptr || cfg == nullptr ||
+        c_levels == nullptr || num_levels == 0 || results_out == nullptr) {
+        return FELIX_HIP_ERR_INVALID_ARG;
+    }
+    const size_t num_ss = c_levels[num_levels - 1].num_ss;
+    if (num_ss == 0) {
+        return FELIX_HIP_OK;
+    }
+    const size_t shared_bytes =
+        4ull * static_cast<size_t>(cfg->ss_size) * static_cast<size_t>(cfg->ss_size) * sizeof(T);
+    if (shared_bytes > 48ull * 1024ull) {
+        return FELIX_HIP_ERR_UNSUPPORTED;
+    }
+
+    // 1-2. Upload images and compute B-spline coefficients on-device.
+    T* d_coeff_ref = nullptr;
+    T* d_coeff_def = nullptr;
+    int status = uploadAndPrefilterPair<T>(
+        img_ref,
+        img_def,
+        cfg->px_hori,
+        cfg->px_vert,
+        &d_coeff_ref,
+        &d_coeff_def
+    );
+    if (status != FELIX_HIP_OK) {
+        return status;
+    }
+
+    // 3. Multiwindow hipFFT initial guess on-device.
+    MwLevelHostDesc<T>* levels = static_cast<MwLevelHostDesc<T>*>(
+        std::malloc(num_levels * sizeof(MwLevelHostDesc<T>))
+    );
+    if (levels == nullptr) {
+        (void)hipFree(d_coeff_def);
+        (void)hipFree(d_coeff_ref);
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+    for (size_t ii = 0; ii < num_levels; ++ii) {
+        levels[ii] = MwLevelHostDesc<T>{
+            c_levels[ii].num_ss,
+            c_levels[ii].grid_nx,
+            c_levels[ii].grid_ny,
+            c_levels[ii].step,
+            c_levels[ii].ss_size,
+            c_levels[ii].search_area,
+            c_levels[ii].coords,
+            c_levels[ii].active_ss,
+            c_levels[ii].mask,
+            c_levels[ii].seed_count,
+            c_levels[ii].seed_idx,
+        };
+    }
+
+    T* d_init_u = nullptr;
+    T* d_init_v = nullptr;
+    T* d_coords = nullptr;
+    uint8_t* d_active = nullptr;
+
+    status = runMultiwindowOnDevice<T>(
+        d_coeff_ref,
+        d_coeff_def,
+        cfg->px_hori,
+        cfg->px_vert,
+        levels,
+        num_levels,
+        cfg->fft_filter != 0,
+        cfg->fft_filter_threshold,
+        cfg->fft_filter_radius,
+        cfg->fft_filter_corr_power,
+        &d_init_u,
+        &d_init_v,
+        &d_coords,
+        &d_active
+    );
+    std::free(levels);
+
+    // 4. Allocate device result arrays and run .raster_gpu.
+    T* d_out_u = nullptr;
+    T* d_out_v = nullptr;
+    T* d_out_cost = nullptr;
+    T* d_out_ftol = nullptr;
+    T* d_out_xtol = nullptr;
+    int32_t* d_out_iter = nullptr;
+    uint8_t* d_out_conv = nullptr;
+    uint8_t* d_out_valid = nullptr;
+    T* d_out_p = nullptr;
+    uint32_t* d_failed_list = nullptr;
+    uint32_t* d_failed_count = nullptr;
+
+    if (status == FELIX_HIP_OK) {
+        if (hipMalloc(&d_out_u, num_ss * sizeof(T)) != hipSuccess ||
+            hipMalloc(&d_out_v, num_ss * sizeof(T)) != hipSuccess ||
+            hipMalloc(&d_out_cost, num_ss * sizeof(T)) != hipSuccess ||
+            hipMalloc(&d_out_ftol, num_ss * sizeof(T)) != hipSuccess ||
+            hipMalloc(&d_out_xtol, num_ss * sizeof(T)) != hipSuccess ||
+            hipMalloc(&d_out_iter, num_ss * sizeof(int32_t)) != hipSuccess ||
+            hipMalloc(&d_out_conv, num_ss * sizeof(uint8_t)) != hipSuccess ||
+            hipMalloc(&d_out_valid, num_ss * sizeof(uint8_t)) != hipSuccess ||
+            hipMalloc(&d_out_p, 6 * num_ss * sizeof(T)) != hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+    }
+
+    if (status == FELIX_HIP_OK && do_repair) {
+        if (hipMalloc(&d_failed_list, num_ss * sizeof(uint32_t)) != hipSuccess ||
+            hipMalloc(&d_failed_count, sizeof(uint32_t)) != hipSuccess ||
+            hipMemset(d_failed_count, 0, sizeof(uint32_t)) != hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+    }
+
+    const unsigned int wg_size = 64u;
+    const int raster_max_iter = (cfg->max_iter < 15) ? cfg->max_iter : 15;
+
+    if (status == FELIX_HIP_OK) {
+        hipLaunchKernelGGL(
+            rasterIcgnKernel<T>,
+            dim3(static_cast<unsigned int>(num_ss)),
+            dim3(wg_size),
+            shared_bytes,
+            0,
+            d_coeff_ref,
+            d_coeff_def,
+            cfg->px_hori,
+            cfg->px_vert,
+            d_coords,
+            d_active,
+            d_init_u,
+            d_init_v,
+            num_ss,
+            cfg->ss_size,
+            raster_max_iter,
+            cfg->precision,
+            cfg->threshold,
+            cfg->out_of_frame_policy,
+            d_out_u,
+            d_out_v,
+            d_out_cost,
+            d_out_ftol,
+            d_out_xtol,
+            d_out_iter,
+            d_out_conv,
+            d_out_valid,
+            d_out_p,
+            d_failed_list,
+            d_failed_count
+        );
+        if (hipGetLastError() != hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+    }
+
+    // 5. Sparse wavefront repair (.raster_repair_gpu) sized only to compacted failed subsets.
+    if (status == FELIX_HIP_OK && do_repair &&
+        finest_neigh_count != nullptr && finest_neigh != nullptr) {
+        uint32_t host_failed_count = 0;
+        if (hipMemcpy(
+                &host_failed_count,
+                d_failed_count,
+                sizeof(uint32_t),
+                hipMemcpyDeviceToHost
+            ) != hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+
+        if (status == FELIX_HIP_OK && host_failed_count > 0) {
+            uint8_t* d_neigh_count = nullptr;
+            int32_t* d_neigh = nullptr;
+            uint8_t* d_tried_mask = nullptr;
+            uint32_t* d_wave_ss = nullptr;
+            uint32_t* d_wave_nb = nullptr;
+            uint32_t* d_wave_len = nullptr;
+            uint32_t* d_recovered = nullptr;
+
+            if (hipMalloc(&d_neigh_count, num_ss * sizeof(uint8_t)) != hipSuccess ||
+                hipMalloc(&d_neigh, 4 * num_ss * sizeof(int32_t)) != hipSuccess ||
+                hipMalloc(&d_tried_mask, num_ss * sizeof(uint8_t)) != hipSuccess ||
+                hipMalloc(&d_wave_ss, host_failed_count * sizeof(uint32_t)) != hipSuccess ||
+                hipMalloc(&d_wave_nb, host_failed_count * sizeof(uint32_t)) != hipSuccess ||
+                hipMalloc(&d_wave_len, sizeof(uint32_t)) != hipSuccess ||
+                hipMalloc(&d_recovered, sizeof(uint32_t)) != hipSuccess ||
+                hipMemcpy(
+                    d_neigh_count,
+                    finest_neigh_count,
+                    num_ss * sizeof(uint8_t),
+                    hipMemcpyHostToDevice
+                ) != hipSuccess ||
+                hipMemcpy(
+                    d_neigh,
+                    finest_neigh,
+                    4 * num_ss * sizeof(int32_t),
+                    hipMemcpyHostToDevice
+                ) != hipSuccess ||
+                hipMemset(d_tried_mask, 0, num_ss * sizeof(uint8_t)) != hipSuccess) {
+                status = FELIX_HIP_ERR_RUNTIME;
+            }
+
+            const unsigned int wb_threads = 256u;
+            const unsigned int wb_grid =
+                (host_failed_count + wb_threads - 1u) / wb_threads;
+
+            while (status == FELIX_HIP_OK) {
+                if (hipMemset(d_wave_len, 0, sizeof(uint32_t)) != hipSuccess ||
+                    hipMemset(d_recovered, 0, sizeof(uint32_t)) != hipSuccess) {
+                    status = FELIX_HIP_ERR_RUNTIME;
+                    break;
+                }
+
+                hipLaunchKernelGGL(
+                    buildRepairWaveKernel<T>,
+                    dim3(wb_grid),
+                    dim3(wb_threads),
+                    0,
+                    0,
+                    d_failed_list,
+                    host_failed_count,
+                    d_coords,
+                    d_active,
+                    d_neigh_count,
+                    d_neigh,
+                    d_out_valid,
+                    d_out_cost,
+                    d_out_u,
+                    d_out_v,
+                    d_tried_mask,
+                    cfg->px_hori,
+                    cfg->px_vert,
+                    cfg->ss_size,
+                    cfg->out_of_frame_policy,
+                    d_wave_ss,
+                    d_wave_nb,
+                    d_wave_len
+                );
+                if (hipGetLastError() != hipSuccess) {
+                    status = FELIX_HIP_ERR_RUNTIME;
+                    break;
+                }
+
+                uint32_t host_wave_len = 0;
+                if (hipMemcpy(
+                        &host_wave_len,
+                        d_wave_len,
+                        sizeof(uint32_t),
+                        hipMemcpyDeviceToHost
+                    ) != hipSuccess) {
+                    status = FELIX_HIP_ERR_RUNTIME;
+                    break;
+                }
+                if (host_wave_len == 0) {
+                    break;
+                }
+
+                hipLaunchKernelGGL(
+                    sparseRepairIcgnKernel<T>,
+                    dim3(host_wave_len),
+                    dim3(wg_size),
+                    shared_bytes,
+                    0,
+                    d_coeff_ref,
+                    d_coeff_def,
+                    cfg->px_hori,
+                    cfg->px_vert,
+                    d_coords,
+                    d_wave_ss,
+                    d_wave_nb,
+                    host_wave_len,
+                    cfg->ss_size,
+                    cfg->max_iter,
+                    cfg->precision,
+                    cfg->threshold,
+                    d_out_u,
+                    d_out_v,
+                    d_out_cost,
+                    d_out_ftol,
+                    d_out_xtol,
+                    d_out_iter,
+                    d_out_conv,
+                    d_out_valid,
+                    d_out_p,
+                    d_recovered
+                );
+                if (hipGetLastError() != hipSuccess) {
+                    status = FELIX_HIP_ERR_RUNTIME;
+                    break;
+                }
+
+                uint32_t host_recovered = 0;
+                if (hipMemcpy(
+                        &host_recovered,
+                        d_recovered,
+                        sizeof(uint32_t),
+                        hipMemcpyDeviceToHost
+                    ) != hipSuccess) {
+                    status = FELIX_HIP_ERR_RUNTIME;
+                    break;
+                }
+                if (host_recovered == 0) {
+                    break;
+                }
+            }
+
+            if (d_recovered) (void)hipFree(d_recovered);
+            if (d_wave_len) (void)hipFree(d_wave_len);
+            if (d_wave_nb) (void)hipFree(d_wave_nb);
+            if (d_wave_ss) (void)hipFree(d_wave_ss);
+            if (d_tried_mask) (void)hipFree(d_tried_mask);
+            if (d_neigh) (void)hipFree(d_neigh);
+            if (d_neigh_count) (void)hipFree(d_neigh_count);
+        }
+    }
+
+    // 6. Download final results back to host memory in one shot.
+    if (status == FELIX_HIP_OK) {
+        if (hipDeviceSynchronize() != hipSuccess ||
+            hipMemcpy(results_out->u, d_out_u, num_ss * sizeof(T), hipMemcpyDeviceToHost) !=
+                hipSuccess ||
+            hipMemcpy(results_out->v, d_out_v, num_ss * sizeof(T), hipMemcpyDeviceToHost) !=
+                hipSuccess ||
+            hipMemcpy(results_out->cost, d_out_cost, num_ss * sizeof(T), hipMemcpyDeviceToHost) !=
+                hipSuccess ||
+            hipMemcpy(results_out->ftol, d_out_ftol, num_ss * sizeof(T), hipMemcpyDeviceToHost) !=
+                hipSuccess ||
+            hipMemcpy(results_out->xtol, d_out_xtol, num_ss * sizeof(T), hipMemcpyDeviceToHost) !=
+                hipSuccess ||
+            hipMemcpy(
+                results_out->iter,
+                d_out_iter,
+                num_ss * sizeof(int32_t),
+                hipMemcpyDeviceToHost
+            ) != hipSuccess ||
+            hipMemcpy(
+                results_out->converged,
+                d_out_conv,
+                num_ss * sizeof(uint8_t),
+                hipMemcpyDeviceToHost
+            ) != hipSuccess ||
+            hipMemcpy(
+                results_out->valid_match,
+                d_out_valid,
+                num_ss * sizeof(uint8_t),
+                hipMemcpyDeviceToHost
+            ) != hipSuccess ||
+            hipMemcpy(results_out->p, d_out_p, 6 * num_ss * sizeof(T), hipMemcpyDeviceToHost) !=
+                hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+    }
+
+    if (d_failed_count) (void)hipFree(d_failed_count);
+    if (d_failed_list) (void)hipFree(d_failed_list);
+    if (d_out_p) (void)hipFree(d_out_p);
+    if (d_out_valid) (void)hipFree(d_out_valid);
+    if (d_out_conv) (void)hipFree(d_out_conv);
+    if (d_out_iter) (void)hipFree(d_out_iter);
+    if (d_out_xtol) (void)hipFree(d_out_xtol);
+    if (d_out_ftol) (void)hipFree(d_out_ftol);
+    if (d_out_cost) (void)hipFree(d_out_cost);
+    if (d_out_v) (void)hipFree(d_out_v);
+    if (d_out_u) (void)hipFree(d_out_u);
+    if (d_active) (void)hipFree(d_active);
+    if (d_coords) (void)hipFree(d_coords);
+    if (d_init_v) (void)hipFree(d_init_v);
+    if (d_init_u) (void)hipFree(d_init_u);
+    (void)hipFree(d_coeff_def);
+    (void)hipFree(d_coeff_ref);
+    return status;
+}
+
+}  // namespace felix_hip
+
+extern "C" {
+
+int felix_hip_smoke_add_f32(
+    const float* lhs,
+    const float* rhs,
+    float* out,
+    size_t count
+) {
+    return felix_hip::smokeAddImpl<float>(lhs, rhs, out, count);
+}
+
+int felix_hip_smoke_add_f64(
+    const double* lhs,
+    const double* rhs,
+    double* out,
+    size_t count
+) {
+    return felix_hip::smokeAddImpl<double>(lhs, rhs, out, count);
+}
+
+int felix_hip_smoke_fft_f32(
+    size_t rows,
+    size_t cols,
+    const float* input,
+    float* roundtrip_out
+) {
+    return felix_hip::smokeFftImpl<float>(rows, cols, input, roundtrip_out);
+}
+
+int felix_hip_smoke_fft_f64(
+    size_t rows,
+    size_t cols,
+    const double* input,
+    double* roundtrip_out
+) {
+    return felix_hip::smokeFftImpl<double>(rows, cols, input, roundtrip_out);
+}
+
+int felix_hip_bspline_prefilter_f32(
+    size_t width,
+    size_t height,
+    const float* img_in,
+    float* coeff_padded_out
+) {
+    return felix_hip::bsplinePrefilterHostImpl<float>(width, height, img_in, coeff_padded_out);
+}
+
+int felix_hip_bspline_prefilter_f64(
+    size_t width,
+    size_t height,
+    const double* img_in,
+    double* coeff_padded_out
+) {
+    return felix_hip::bsplinePrefilterHostImpl<double>(width, height, img_in, coeff_padded_out);
+}
+
+int felix_hip_multiwindow_f32(
+    const float* img_ref,
+    const float* img_def,
+    const FelixHipRasterConfigF32* cfg,
+    const FelixHipMwLevelF32* levels,
+    size_t num_levels,
+    float* finest_u_out,
+    float* finest_v_out
+) {
+    return felix_hip::multiwindowHostImpl<float>(
+        img_ref,
+        img_def,
+        cfg,
+        levels,
+        num_levels,
+        finest_u_out,
+        finest_v_out
+    );
+}
+
+int felix_hip_multiwindow_f64(
+    const double* img_ref,
+    const double* img_def,
+    const FelixHipRasterConfigF64* cfg,
+    const FelixHipMwLevelF64* levels,
+    size_t num_levels,
+    double* finest_u_out,
+    double* finest_v_out
+) {
+    return felix_hip::multiwindowHostImpl<double>(
+        img_ref,
+        img_def,
+        cfg,
+        levels,
+        num_levels,
+        finest_u_out,
+        finest_v_out
+    );
+}
+
+int felix_hip_raster_f32(
+    const float* img_ref,
+    const float* img_def,
+    const FelixHipRasterConfigF32* cfg,
+    const FelixHipMwLevelF32* levels,
+    size_t num_levels,
+    FelixHipResultsF32* results_out
+) {
+    return felix_hip::rasterPipelineImpl<float>(
+        img_ref,
+        img_def,
+        cfg,
+        levels,
+        num_levels,
+        false,
+        nullptr,
+        nullptr,
+        results_out
+    );
+}
+
+int felix_hip_raster_f64(
+    const double* img_ref,
+    const double* img_def,
+    const FelixHipRasterConfigF64* cfg,
+    const FelixHipMwLevelF64* levels,
+    size_t num_levels,
+    FelixHipResultsF64* results_out
+) {
+    return felix_hip::rasterPipelineImpl<double>(
+        img_ref,
+        img_def,
+        cfg,
+        levels,
+        num_levels,
+        false,
+        nullptr,
+        nullptr,
+        results_out
+    );
+}
+
+int felix_hip_raster_repair_f32(
+    const float* img_ref,
+    const float* img_def,
+    const FelixHipRasterConfigF32* cfg,
+    const FelixHipMwLevelF32* levels,
+    size_t num_levels,
+    const uint8_t* finest_neigh_count,
+    const int32_t* finest_neigh,
+    FelixHipResultsF32* results_out
+) {
+    return felix_hip::rasterPipelineImpl<float>(
+        img_ref,
+        img_def,
+        cfg,
+        levels,
+        num_levels,
+        true,
+        finest_neigh_count,
+        finest_neigh,
+        results_out
+    );
+}
+
+int felix_hip_raster_repair_f64(
+    const double* img_ref,
+    const double* img_def,
+    const FelixHipRasterConfigF64* cfg,
+    const FelixHipMwLevelF64* levels,
+    size_t num_levels,
+    const uint8_t* finest_neigh_count,
+    const int32_t* finest_neigh,
+    FelixHipResultsF64* results_out
+) {
+    return felix_hip::rasterPipelineImpl<double>(
+        img_ref,
+        img_def,
+        cfg,
+        levels,
+        num_levels,
+        true,
+        finest_neigh_count,
+        finest_neigh,
+        results_out
+    );
+}
+
+}  // extern "C"
