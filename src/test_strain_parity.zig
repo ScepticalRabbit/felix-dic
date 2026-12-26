@@ -249,7 +249,7 @@ test "test_partial_window_threshold_2d_and_3d" {
                 1,
                 false,
             );
-            defer res_ok.deinit(allocator);
+            defer felix.deinitStrainResults(allocator, &res_ok);
 
             const exp_00: f64 = if (is_stereo) 1.0 / (1.0 - 0.02) else 1.02;
             const exp_11: f64 = if (is_stereo) 1.0 / (1.0 - 0.03) else 1.03;
@@ -271,7 +271,7 @@ test "test_partial_window_threshold_2d_and_3d" {
                 1,
                 false,
             );
-            defer res_fail.deinit(allocator);
+            defer felix.deinitStrainResults(allocator, &res_fail);
             try std.testing.expectEqual(@as(u8, 0), res_fail.valid_window[centre_idx]);
             try std.testing.expect(std.math.isNan(res_fail.def_grad[centre_idx * 6 + 0]));
         }
@@ -302,7 +302,7 @@ test "test_partial_window_original_centre_boundary_rank_and_threads" {
             1,
             false,
         );
-        defer res.deinit(allocator);
+        defer felix.deinitStrainResults(allocator, &res);
         try std.testing.expectApproxEqAbs(1.03, res.def_grad[(5 * 11 + 5) * 6 + 0], 1e-12);
         try std.testing.expectApproxEqAbs(1.02, res.def_grad[0], 1e-12);
     }
@@ -322,7 +322,7 @@ test "test_partial_window_original_centre_boundary_rank_and_threads" {
             1,
             false,
         );
-        defer res.deinit(allocator);
+        defer felix.deinitStrainResults(allocator, &res);
         try std.testing.expectEqual(@as(u8, 0), res.valid_window[0]);
         try std.testing.expectEqual(@as(u8, 1), res.valid_window[5 * 11 + 5]);
     }
@@ -347,7 +347,7 @@ test "test_partial_window_original_centre_boundary_rank_and_threads" {
             1,
             false,
         );
-        defer res.deinit(allocator);
+        defer felix.deinitStrainResults(allocator, &res);
         try std.testing.expectEqual(@as(u8, 1), res.valid_window[5 * 11 + 5]);
         for (1..3) |ff| {
             for (0..(11 * 11)) |ii| {
@@ -370,7 +370,7 @@ test "test_partial_window_original_centre_boundary_rank_and_threads" {
             1,
             true,
         );
-        defer res.deinit(allocator);
+        defer felix.deinitStrainResults(allocator, &res);
         try std.testing.expectEqual(@as(u8, 0), res.valid_window[5 * 11 + 5]);
     }
 
@@ -393,7 +393,7 @@ test "test_partial_window_original_centre_boundary_rank_and_threads" {
         1,
         false,
     );
-    defer r1.deinit(allocator);
+    defer felix.deinitStrainResults(allocator, &r1);
     var r4 = try runPartialWindowCase(
         allocator,
         io,
@@ -406,7 +406,7 @@ test "test_partial_window_original_centre_boundary_rank_and_threads" {
         4,
         false,
     );
-    defer r4.deinit(allocator);
+    defer felix.deinitStrainResults(allocator, &r4);
     for (0..r1.def_grad.len) |ii| {
         if (std.math.isNan(r1.def_grad[ii])) {
             try std.testing.expect(std.math.isNan(r4.def_grad[ii]));
@@ -488,7 +488,7 @@ test "test_all_30_strain_formulations_and_deformations_plus_principals" {
                 .partial_window = 1.0,
                 .num_threads = 1,
             });
-            defer res.deinit(allocator);
+            defer felix.deinitStrainResults(allocator, &res);
 
             const expected = referenceStrain2x2(def_grad, form);
             var exp_m = Mat22.initZeros();

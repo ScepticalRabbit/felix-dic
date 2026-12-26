@@ -157,8 +157,8 @@ test "stereo: test_3d_rg_znssd_affine (FALM and ICGN)" {
     defer allocator.free(paths1);
 
     var ref0_img = try felix.readTiff(allocator, meta.rigid_ref0);
-    defer ref0_img.deinit(allocator);
-    var roi = try felix.RoiMask.initRectBoundary(
+    defer felix.deinitImage(allocator, &ref0_img);
+    var roi = try felix.initRectRoiMask(
         allocator,
         ref0_img.width,
         ref0_img.height,
@@ -167,7 +167,7 @@ test "stereo: test_3d_rg_znssd_affine (FALM and ICGN)" {
         5,
         100,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     for (OPTIMIZERS) |opt| {
         const conf = makeBaseStereoConf(.affine, opt, false);
@@ -180,7 +180,7 @@ test "stereo: test_3d_rg_znssd_affine (FALM and ICGN)" {
             calib,
             conf,
         );
-        defer res.deinit(allocator);
+        defer felix.deinitDicResults(allocator, &res);
         try validateStereoRigid(&res, &U_GT_STEREO, 0.01, 0.0001);
     }
 }
@@ -200,8 +200,8 @@ test "stereo: test_3d_rg_znssd_affine_incremental (FALM and ICGN)" {
     defer allocator.free(paths1);
 
     var ref0_img = try felix.readTiff(allocator, meta.rigid_ref0);
-    defer ref0_img.deinit(allocator);
-    var roi = try felix.RoiMask.initRectBoundary(
+    defer felix.deinitImage(allocator, &ref0_img);
+    var roi = try felix.initRectRoiMask(
         allocator,
         ref0_img.width,
         ref0_img.height,
@@ -210,7 +210,7 @@ test "stereo: test_3d_rg_znssd_affine_incremental (FALM and ICGN)" {
         5,
         100,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     for (OPTIMIZERS) |opt| {
         const conf = makeBaseStereoConf(.affine, opt, true);
@@ -223,7 +223,7 @@ test "stereo: test_3d_rg_znssd_affine_incremental (FALM and ICGN)" {
             calib,
             conf,
         );
-        defer res.deinit(allocator);
+        defer felix.deinitDicResults(allocator, &res);
         try validateStereoRigid(&res, &U_GT_STEREO, 0.01, 0.0001);
     }
 }
@@ -243,8 +243,8 @@ test "stereo: test_3d_rg_znssd_quad (FALM and ICGN)" {
     defer allocator.free(paths1);
 
     var ref0_img = try felix.readTiff(allocator, meta.rigid_ref0);
-    defer ref0_img.deinit(allocator);
-    var roi = try felix.RoiMask.initRectBoundary(
+    defer felix.deinitImage(allocator, &ref0_img);
+    var roi = try felix.initRectRoiMask(
         allocator,
         ref0_img.width,
         ref0_img.height,
@@ -253,7 +253,7 @@ test "stereo: test_3d_rg_znssd_quad (FALM and ICGN)" {
         5,
         100,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     for (OPTIMIZERS) |opt| {
         const conf = makeBaseStereoConf(.quad, opt, false);
@@ -266,7 +266,7 @@ test "stereo: test_3d_rg_znssd_quad (FALM and ICGN)" {
             calib,
             conf,
         );
-        defer res.deinit(allocator);
+        defer felix.deinitDicResults(allocator, &res);
         try validateStereoRigid(&res, &U_GT_STEREO, 0.01, 0.0005);
     }
 }
@@ -287,12 +287,12 @@ test "stereo: test_f64_stereo_support (in-memory images, FALM and ICGN)" {
 
     var imgs0 = try allocator.alloc(felix.Image, paths0.len);
     defer {
-        for (imgs0) |*im| im.deinit(allocator);
+        for (imgs0) |*im| felix.deinitImage(allocator, im);
         allocator.free(imgs0);
     }
     var imgs1 = try allocator.alloc(felix.Image, paths1.len);
     defer {
-        for (imgs1) |*im| im.deinit(allocator);
+        for (imgs1) |*im| felix.deinitImage(allocator, im);
         allocator.free(imgs1);
     }
     for (paths0, 0..) |pp, ii| {
@@ -302,7 +302,7 @@ test "stereo: test_f64_stereo_support (in-memory images, FALM and ICGN)" {
         imgs1[ii] = try felix.readTiff(allocator, pp);
     }
 
-    var roi = try felix.RoiMask.initRectBoundary(
+    var roi = try felix.initRectRoiMask(
         allocator,
         imgs0[0].width,
         imgs0[0].height,
@@ -311,7 +311,7 @@ test "stereo: test_f64_stereo_support (in-memory images, FALM and ICGN)" {
         5,
         100,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     for (OPTIMIZERS) |opt| {
         const conf = makeBaseStereoConf(.affine, opt, false);
@@ -324,7 +324,7 @@ test "stereo: test_f64_stereo_support (in-memory images, FALM and ICGN)" {
             calib,
             conf,
         );
-        defer res.deinit(allocator);
+        defer felix.deinitDicResults(allocator, &res);
         try validateStereoRigid(&res, &U_GT_STEREO, 0.01, 0.0001);
     }
 }
@@ -348,14 +348,14 @@ test "stereo: ex09 plate-with-hole 3D DIC to 3D strain end-to-end" {
     const meta = parsed.value;
 
     const calib = try felix.loadCalibFile(allocator, io, meta.calib, ',');
-    var roi = try felix.RoiMask.loadRawBytes(
+    var roi = try felix.loadRawRoiMask(
         allocator,
         io,
         meta.roi_mask,
         meta.width,
         meta.height,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     const seeds = [_]felix.SeedPoint{.{ .x = meta.seed[0], .y = meta.seed[1] }};
 
@@ -385,7 +385,7 @@ test "stereo: ex09 plate-with-hole 3D DIC to 3D strain end-to-end" {
         calib,
         dic_conf,
     );
-    defer dic_res.deinit(allocator);
+    defer felix.deinitDicResults(allocator, &dic_res);
 
     try std.testing.expectEqual(@as(usize, 2), dic_res.num_frames);
 
@@ -402,7 +402,7 @@ test "stereo: ex09 plate-with-hole 3D DIC to 3D strain end-to-end" {
         },
         &.{},
     );
-    defer strain_res.deinit(allocator);
+    defer felix.deinitStrainResults(allocator, &strain_res);
 
     // Frame 0 (ref) should have zero strain on all valid windows.
     var valid_ref: usize = 0;

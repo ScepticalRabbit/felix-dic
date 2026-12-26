@@ -61,7 +61,7 @@ pub fn correlate2dFiles(
     var ref_img = try image_mod.readTiff(allocator, paths[0]);
     const width = ref_img.width;
     const height = ref_img.height;
-    ref_img.deinit(allocator);
+    image_mod.deinitImage(allocator, &ref_img);
     return correlate2dCore(
         allocator,
         io,
@@ -129,7 +129,7 @@ pub fn correlate3dFiles(
     var ref_img = try image_mod.readTiff(allocator, paths_cam0[0]);
     const width = ref_img.width;
     const height = ref_img.height;
-    ref_img.deinit(allocator);
+    image_mod.deinitImage(allocator, &ref_img);
     return correlate3dCore(
         allocator,
         io,
@@ -190,8 +190,8 @@ fn buildInterpolatorFromImage(
     conf: config.Config,
 ) !interp_mod.Interpolator {
     if (conf.image_filter_kernel > 1) {
-        var filtered = try img.clone(allocator);
-        defer filtered.deinit(allocator);
+        var filtered = try image_mod.cloneImage(img, allocator);
+        defer image_mod.deinitImage(allocator, &filtered);
         try image_mod.applyGaussianFilter(
             allocator,
             exec,
@@ -211,7 +211,7 @@ fn buildInterpolatorFromFile(
     conf: config.Config,
 ) !interp_mod.Interpolator {
     var img = try image_mod.readTiff(allocator, path);
-    defer img.deinit(allocator);
+    defer image_mod.deinitImage(allocator, &img);
     if (conf.image_filter_kernel > 1) {
         try image_mod.applyGaussianFilter(
             allocator,
@@ -300,7 +300,7 @@ fn correlate2dCore(
     var exec = pool.executor();
 
     const num_def_img = source.count() - 1;
-    const num_params = conf.shape_func.numParams();
+    const num_params = config.numShapeParams(conf.shape_func);
 
     var pyramid = multiwindow_mod.MultiwindowPyramid.init(mwconf);
     defer pyramid.deinit(allocator);
@@ -325,9 +325,9 @@ fn correlate2dCore(
     var ss_grid_l_0 = try ss_grid_l.clone(allocator);
     defer ss_grid_l_0.deinit(allocator);
 
-    var out_results = try results_mod.DicResults.init(allocator, num_def_img, ss_grid_l.num);
-    errdefer out_results.deinit(allocator);
-    out_results.setCoordinates(&ss_grid_l_0);
+    var out_results = try results_mod.initDicResults(allocator, num_def_img, ss_grid_l.num);
+    errdefer results_mod.deinitDicResults(allocator, &out_results);
+    results_mod.setCoordinates(&out_results, &ss_grid_l_0);
     const t_total_0 = std.Io.Clock.awake.now(io);
     printHeader(
         false,
@@ -653,7 +653,7 @@ fn correlate2dCore(
             }
         }
 
-        out_results.storeFrame(img_num - 1, &results_def_l, &ss_grid_l_0, conf.save);
+        results_mod.storeFrame(&out_results, img_num - 1, &results_def_l, &ss_grid_l_0, conf.save);
         const frame_ms = @as(
             f64,
             @floatFromInt(t_total_0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds),
@@ -805,7 +805,7 @@ fn correlate3dCore(
     var exec = pool.executor();
 
     const num_def_img = source_l.count() - 1;
-    const num_params = conf.shape_func.numParams();
+    const num_params = config.numShapeParams(conf.shape_func);
 
     var pyramid = multiwindow_mod.MultiwindowPyramid.init(mwconf);
     defer pyramid.deinit(allocator);
@@ -830,14 +830,14 @@ fn correlate3dCore(
     var ss_grid_l_0 = try ss_grid_l.clone(allocator);
     defer ss_grid_l_0.deinit(allocator);
 
-    var out_results = try results_mod.DicResults.initWithStereo(
+    var out_results = try results_mod.initDicResultsWithStereo(
         allocator,
         num_def_img + 1,
         ss_grid_l.num,
         true,
     );
-    errdefer out_results.deinit(allocator);
-    out_results.setCoordinates(&ss_grid_l_0);
+    errdefer results_mod.deinitDicResults(allocator, &out_results);
+    results_mod.setCoordinates(&out_results, &ss_grid_l_0);
 
     var results_ref_l = try results_mod.ResultArrays.init(
         allocator,
@@ -961,7 +961,8 @@ fn correlate3dCore(
         @memset(results_ref_l.conv, true);
         @memset(results_ref_l.valid_match, true);
         @memset(results_ref_l.cost, 1.0);
-        out_results.storeStereoFrame(
+        results_mod.storeStereoFrame(
+            &out_results,
             0,
             &results_ref_l,
             &results_ref_r,
@@ -1353,7 +1354,8 @@ fn correlate3dCore(
             },
         }
 
-        out_results.storeStereoFrame(
+        results_mod.storeStereoFrame(
+            &out_results,
             img_num,
             &results_def_l,
             &results_def_r,

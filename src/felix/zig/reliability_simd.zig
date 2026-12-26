@@ -254,7 +254,7 @@ const OptimizerSimdW = struct {
         size_y: usize,
     ) !OptimizerSimdW {
         const num_px = size_x * size_y;
-        const num_params = shape_func.numParams();
+        const num_params = config.numShapeParams(shape_func);
 
         const local_x = try allocator.alloc(f64, num_px);
         errdefer allocator.free(local_x);
@@ -435,7 +435,7 @@ const OptimizerSimdW = struct {
         interp_ref: *const interp_mod.Interpolator,
         interp_def: *const interp_mod.Interpolator,
     ) [W]optimizer_mod.OptResult {
-        const N = comptime SHAPE.numParams();
+        const N = comptime config.numShapeParams(SHAPE);
         const num_px = self.num_px;
         const n_f: VecWF = @splat(@as(f64, @floatFromInt(num_px)));
         const zero: VecWF = @splat(0.0);
@@ -831,7 +831,7 @@ fn rgSimdWorker(
 ) void {
     const size_x: usize = @intCast(ss_grid.size_x);
     const size_y: usize = @intCast(ss_grid.size_y);
-    const num_params = conf.shape_func.numParams();
+    const num_params = config.numShapeParams(conf.shape_func);
 
     var opt_simd = OptimizerSimdW.init(
         allocator,

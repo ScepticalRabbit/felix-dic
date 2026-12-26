@@ -80,14 +80,14 @@ pub fn main(init: std.process.Init) !void {
     const meta = parsed.value;
 
     const calib = try felix.loadCalibFile(allocator, io, meta.calib, ',');
-    var roi = try felix.RoiMask.loadRawBytes(
+    var roi = try felix.loadRawRoiMask(
         allocator,
         io,
         meta.roi_mask,
         meta.width,
         meta.height,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     const paths0 = try allocator.alloc([]const u8, 1 + meta.def0.len);
     defer allocator.free(paths0);
@@ -100,12 +100,12 @@ pub fn main(init: std.process.Init) !void {
 
     var imgs0 = try allocator.alloc(felix.Image, paths0.len);
     defer {
-        for (imgs0) |*im| im.deinit(allocator);
+        for (imgs0) |*im| felix.deinitImage(allocator, im);
         allocator.free(imgs0);
     }
     var imgs1 = try allocator.alloc(felix.Image, paths1.len);
     defer {
-        for (imgs1) |*im| im.deinit(allocator);
+        for (imgs1) |*im| felix.deinitImage(allocator, im);
         allocator.free(imgs1);
     }
     for (paths0, 0..) |pp, ii| {
@@ -148,7 +148,7 @@ pub fn main(init: std.process.Init) !void {
         const t1 = std.Io.Clock.awake.now(io);
         num_frames = res.num_frames;
         num_ss = res.num_ss;
-        res.deinit(allocator);
+        felix.deinitDicResults(allocator, &res);
         run_ms[rr] = @as(f64, @floatFromInt(t0.durationTo(t1).nanoseconds)) / 1e6;
     }
 

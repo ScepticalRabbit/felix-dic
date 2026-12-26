@@ -87,206 +87,206 @@ pub const StrainResults = struct {
     strain: []f64,
     principal_strain: []f64,
     valid_window: []u8,
+};
 
-    pub fn init(
-        allocator: std.mem.Allocator,
-        num_frames: usize,
-        nss_x: usize,
-        nss_y: usize,
-    ) !StrainResults {
-        const nwindows = nss_x * nss_y;
-        const total = num_frames * nwindows;
-        const nan_val = std.math.nan(f64);
+fn initStrainResults(
+    allocator: std.mem.Allocator,
+    num_frames: usize,
+    nss_x: usize,
+    nss_y: usize,
+) !StrainResults {
+    const nwindows = nss_x * nss_y;
+    const total = num_frames * nwindows;
+    const nan_val = std.math.nan(f64);
 
-        const x = try allocator.alloc(i32, total);
-        errdefer allocator.free(x);
-        const y = try allocator.alloc(i32, total);
-        errdefer allocator.free(y);
-        const x_mm = try allocator.alloc(f64, total);
-        errdefer allocator.free(x_mm);
-        const y_mm = try allocator.alloc(f64, total);
-        errdefer allocator.free(y_mm);
-        const z_mm = try allocator.alloc(f64, total);
-        errdefer allocator.free(z_mm);
-        const def_grad = try allocator.alloc(f64, total * 6);
-        errdefer allocator.free(def_grad);
-        const strain_arr = try allocator.alloc(f64, total * 4);
-        errdefer allocator.free(strain_arr);
-        const principal = try allocator.alloc(f64, total * 2);
-        errdefer allocator.free(principal);
-        const valid_window = try allocator.alloc(u8, total);
-        errdefer allocator.free(valid_window);
+    const x = try allocator.alloc(i32, total);
+    errdefer allocator.free(x);
+    const y = try allocator.alloc(i32, total);
+    errdefer allocator.free(y);
+    const x_mm = try allocator.alloc(f64, total);
+    errdefer allocator.free(x_mm);
+    const y_mm = try allocator.alloc(f64, total);
+    errdefer allocator.free(y_mm);
+    const z_mm = try allocator.alloc(f64, total);
+    errdefer allocator.free(z_mm);
+    const def_grad = try allocator.alloc(f64, total * 6);
+    errdefer allocator.free(def_grad);
+    const strain_arr = try allocator.alloc(f64, total * 4);
+    errdefer allocator.free(strain_arr);
+    const principal = try allocator.alloc(f64, total * 2);
+    errdefer allocator.free(principal);
+    const valid_window = try allocator.alloc(u8, total);
+    errdefer allocator.free(valid_window);
 
-        @memset(x, 0);
-        @memset(y, 0);
-        @memset(x_mm, nan_val);
-        @memset(y_mm, nan_val);
-        @memset(z_mm, nan_val);
-        @memset(def_grad, nan_val);
-        @memset(strain_arr, nan_val);
-        @memset(principal, nan_val);
-        @memset(valid_window, 0);
+    @memset(x, 0);
+    @memset(y, 0);
+    @memset(x_mm, nan_val);
+    @memset(y_mm, nan_val);
+    @memset(z_mm, nan_val);
+    @memset(def_grad, nan_val);
+    @memset(strain_arr, nan_val);
+    @memset(principal, nan_val);
+    @memset(valid_window, 0);
 
-        return StrainResults{
-            .num_frames = num_frames,
-            .nss_x = nss_x,
-            .nss_y = nss_y,
-            .nwindows = nwindows,
-            .x = x,
-            .y = y,
-            .x_mm = x_mm,
-            .y_mm = y_mm,
-            .z_mm = z_mm,
-            .def_grad = def_grad,
-            .strain = strain_arr,
-            .principal_strain = principal,
-            .valid_window = valid_window,
-        };
-    }
+    return StrainResults{
+        .num_frames = num_frames,
+        .nss_x = nss_x,
+        .nss_y = nss_y,
+        .nwindows = nwindows,
+        .x = x,
+        .y = y,
+        .x_mm = x_mm,
+        .y_mm = y_mm,
+        .z_mm = z_mm,
+        .def_grad = def_grad,
+        .strain = strain_arr,
+        .principal_strain = principal,
+        .valid_window = valid_window,
+    };
+}
 
-    pub fn deinit(self: *StrainResults, allocator: std.mem.Allocator) void {
-        allocator.free(self.x);
-        allocator.free(self.y);
-        allocator.free(self.x_mm);
-        allocator.free(self.y_mm);
-        allocator.free(self.z_mm);
-        allocator.free(self.def_grad);
-        allocator.free(self.strain);
-        allocator.free(self.principal_strain);
-        allocator.free(self.valid_window);
-        self.num_frames = 0;
-        self.nwindows = 0;
-    }
+pub fn deinitStrainResults(allocator: std.mem.Allocator, self: *StrainResults) void {
+    allocator.free(self.x);
+    allocator.free(self.y);
+    allocator.free(self.x_mm);
+    allocator.free(self.y_mm);
+    allocator.free(self.z_mm);
+    allocator.free(self.def_grad);
+    allocator.free(self.strain);
+    allocator.free(self.principal_strain);
+    allocator.free(self.valid_window);
+    self.num_frames = 0;
+    self.nwindows = 0;
+}
 
-    pub fn writeFrameToDisk(
-        self: *const StrainResults,
-        allocator: std.mem.Allocator,
-        io: std.Io,
-        frame: usize,
-        saveconf: StrainSaveConfig,
-        filename: []const u8,
-    ) !void {
-        const dot_idx = std.mem.indexOfScalar(u8, filename, '.') orelse filename.len;
-        const stem = filename[0..dot_idx];
-        const ext = if (saveconf.binary) ".dic3d" else ".csv";
-        const out_path = try std.fmt.allocPrint(
-            allocator,
-            "{s}/{s}{s}{s}",
-            .{ saveconf.basepath, saveconf.prefix, stem, ext },
-        );
-        defer allocator.free(out_path);
+fn writeFrameToDisk(
+    self: *const StrainResults,
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    frame: usize,
+    saveconf: StrainSaveConfig,
+    filename: []const u8,
+) !void {
+    const dot_idx = std.mem.indexOfScalar(u8, filename, '.') orelse filename.len;
+    const stem = filename[0..dot_idx];
+    const ext = if (saveconf.binary) ".dic3d" else ".csv";
+    const out_path = try std.fmt.allocPrint(
+        allocator,
+        "{s}/{s}{s}{s}",
+        .{ saveconf.basepath, saveconf.prefix, stem, ext },
+    );
+    defer allocator.free(out_path);
 
-        try std.Io.Dir.cwd().createDirPath(io, saveconf.basepath);
-        const file = try std.Io.Dir.cwd().createFile(io, out_path, .{});
-        defer file.close(io);
+    try std.Io.Dir.cwd().createDirPath(io, saveconf.basepath);
+    const file = try std.Io.Dir.cwd().createFile(io, out_path, .{});
+    defer file.close(io);
 
-        var out_buf: std.ArrayList(u8) = .empty;
-        defer out_buf.deinit(allocator);
+    var out_buf: std.ArrayList(u8) = .empty;
+    defer out_buf.deinit(allocator);
 
-        const base = frame * self.nwindows;
+    const base = frame * self.nwindows;
 
-        if (saveconf.binary) {
-            for (0..self.nwindows) |ii| {
-                const idx = base + ii;
-                try out_buf.appendSlice(allocator, std.mem.asBytes(&self.x[idx]));
-                try out_buf.appendSlice(allocator, std.mem.asBytes(&self.y[idx]));
-                try out_buf.appendSlice(allocator, std.mem.asBytes(&self.x_mm[idx]));
-                try out_buf.appendSlice(allocator, std.mem.asBytes(&self.y_mm[idx]));
-                try out_buf.appendSlice(allocator, std.mem.asBytes(&self.z_mm[idx]));
-                for (0..6) |kk| {
-                    try out_buf.appendSlice(
-                        allocator,
-                        std.mem.asBytes(&self.def_grad[idx * 6 + kk]),
-                    );
-                }
-                for (0..4) |kk| {
-                    try out_buf.appendSlice(
-                        allocator,
-                        std.mem.asBytes(&self.strain[idx * 4 + kk]),
-                    );
-                }
-                for (0..2) |kk| {
-                    try out_buf.appendSlice(
-                        allocator,
-                        std.mem.asBytes(&self.principal_strain[idx * 2 + kk]),
-                    );
-                }
+    if (saveconf.binary) {
+        for (0..self.nwindows) |ii| {
+            const idx = base + ii;
+            try out_buf.appendSlice(allocator, std.mem.asBytes(&self.x[idx]));
+            try out_buf.appendSlice(allocator, std.mem.asBytes(&self.y[idx]));
+            try out_buf.appendSlice(allocator, std.mem.asBytes(&self.x_mm[idx]));
+            try out_buf.appendSlice(allocator, std.mem.asBytes(&self.y_mm[idx]));
+            try out_buf.appendSlice(allocator, std.mem.asBytes(&self.z_mm[idx]));
+            for (0..6) |kk| {
+                try out_buf.appendSlice(
+                    allocator,
+                    std.mem.asBytes(&self.def_grad[idx * 6 + kk]),
+                );
             }
-        } else {
-            const d = saveconf.delimiter;
-            const header = try std.fmt.allocPrint(
-                allocator,
-                "\"window_x\"{s}\"window_y\"{s}\"x_mm\"{s}\"y_mm\"{s}\"z_mm\"{s}" ++
-                    "\"def_grad_00\"{s}\"def_grad_01\"{s}\"def_grad_10\"{s}" ++
-                    "\"def_grad_11\"{s}\"def_grad_20\"{s}\"def_grad_21\"{s}" ++
-                    "\"eps_00\"{s}\"eps_01\"{s}\"eps_10\"{s}\"eps_11\"{s}" ++
-                    "\"eps1\"{s}\"eps2\"\n",
-                .{ d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d },
-            );
-            defer allocator.free(header);
-            try out_buf.appendSlice(allocator, header);
-
-            for (0..self.nwindows) |ii| {
-                const idx = base + ii;
-                if (self.valid_window[idx] == 0) {
-                    continue;
-                }
-                const part1 = try std.fmt.allocPrint(
+            for (0..4) |kk| {
+                try out_buf.appendSlice(
                     allocator,
-                    "{d}{s}{d}{s}{d:.8}{s}{d:.8}{s}{d:.8}{s}" ++
-                        "{d:.8}{s}{d:.8}{s}{d:.8}{s}{d:.8}{s}{d:.8}{s}{d:.8}{s}",
-                    .{
-                        self.x[idx],
-                        d,
-                        self.y[idx],
-                        d,
-                        self.x_mm[idx],
-                        d,
-                        self.y_mm[idx],
-                        d,
-                        self.z_mm[idx],
-                        d,
-                        self.def_grad[idx * 6 + 0],
-                        d,
-                        self.def_grad[idx * 6 + 1],
-                        d,
-                        self.def_grad[idx * 6 + 2],
-                        d,
-                        self.def_grad[idx * 6 + 3],
-                        d,
-                        self.def_grad[idx * 6 + 4],
-                        d,
-                        self.def_grad[idx * 6 + 5],
-                        d,
-                    },
+                    std.mem.asBytes(&self.strain[idx * 4 + kk]),
                 );
-                defer allocator.free(part1);
-                const part2 = try std.fmt.allocPrint(
+            }
+            for (0..2) |kk| {
+                try out_buf.appendSlice(
                     allocator,
-                    "{d:.8}{s}{d:.8}{s}{d:.8}{s}{d:.8}{s}{d:.8}{s}{d:.8}\n",
-                    .{
-                        self.strain[idx * 4 + 0],
-                        d,
-                        self.strain[idx * 4 + 1],
-                        d,
-                        self.strain[idx * 4 + 2],
-                        d,
-                        self.strain[idx * 4 + 3],
-                        d,
-                        self.principal_strain[idx * 2 + 0],
-                        d,
-                        self.principal_strain[idx * 2 + 1],
-                    },
+                    std.mem.asBytes(&self.principal_strain[idx * 2 + kk]),
                 );
-                defer allocator.free(part2);
-                try out_buf.appendSlice(allocator, part1);
-                try out_buf.appendSlice(allocator, part2);
             }
         }
+    } else {
+        const d = saveconf.delimiter;
+        const header = try std.fmt.allocPrint(
+            allocator,
+            "\"window_x\"{s}\"window_y\"{s}\"x_mm\"{s}\"y_mm\"{s}\"z_mm\"{s}" ++
+                "\"def_grad_00\"{s}\"def_grad_01\"{s}\"def_grad_10\"{s}" ++
+                "\"def_grad_11\"{s}\"def_grad_20\"{s}\"def_grad_21\"{s}" ++
+                "\"eps_00\"{s}\"eps_01\"{s}\"eps_10\"{s}\"eps_11\"{s}" ++
+                "\"eps1\"{s}\"eps2\"\n",
+            .{ d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d },
+        );
+        defer allocator.free(header);
+        try out_buf.appendSlice(allocator, header);
 
-        try file.writePositionalAll(io, out_buf.items, 0);
+        for (0..self.nwindows) |ii| {
+            const idx = base + ii;
+            if (self.valid_window[idx] == 0) {
+                continue;
+            }
+            const part1 = try std.fmt.allocPrint(
+                allocator,
+                "{d}{s}{d}{s}{d:.8}{s}{d:.8}{s}{d:.8}{s}" ++
+                    "{d:.8}{s}{d:.8}{s}{d:.8}{s}{d:.8}{s}{d:.8}{s}{d:.8}{s}",
+                .{
+                    self.x[idx],
+                    d,
+                    self.y[idx],
+                    d,
+                    self.x_mm[idx],
+                    d,
+                    self.y_mm[idx],
+                    d,
+                    self.z_mm[idx],
+                    d,
+                    self.def_grad[idx * 6 + 0],
+                    d,
+                    self.def_grad[idx * 6 + 1],
+                    d,
+                    self.def_grad[idx * 6 + 2],
+                    d,
+                    self.def_grad[idx * 6 + 3],
+                    d,
+                    self.def_grad[idx * 6 + 4],
+                    d,
+                    self.def_grad[idx * 6 + 5],
+                    d,
+                },
+            );
+            defer allocator.free(part1);
+            const part2 = try std.fmt.allocPrint(
+                allocator,
+                "{d:.8}{s}{d:.8}{s}{d:.8}{s}{d:.8}{s}{d:.8}{s}{d:.8}\n",
+                .{
+                    self.strain[idx * 4 + 0],
+                    d,
+                    self.strain[idx * 4 + 1],
+                    d,
+                    self.strain[idx * 4 + 2],
+                    d,
+                    self.strain[idx * 4 + 3],
+                    d,
+                    self.principal_strain[idx * 2 + 0],
+                    d,
+                    self.principal_strain[idx * 2 + 1],
+                },
+            );
+            defer allocator.free(part2);
+            try out_buf.appendSlice(allocator, part1);
+            try out_buf.appendSlice(allocator, part2);
+        }
     }
-};
+
+    try file.writePositionalAll(io, out_buf.items, 0);
+}
 
 fn validateStrainConfig(conf: StrainConfig) StrainError!void {
     if (!(conf.partial_window >= 0.0 and conf.partial_window <= 1.0)) {
@@ -980,7 +980,7 @@ pub fn calculateStrain(
     var exec = pool.executor();
 
     const max_pts = conf.window_size * conf.window_size;
-    const max_terms = conf.poly_order.numTerms();
+    const max_terms = smooth.numPolynomialTerms(conf.poly_order);
     const scratches = try allocator.alloc(WorkerScratch, exec.workers_num);
     defer allocator.free(scratches);
     var init_count: usize = 0;
@@ -999,8 +999,8 @@ pub fn calculateStrain(
         }
     }
 
-    var out = try StrainResults.init(allocator, input.num_frames, input.nss_x, input.nss_y);
-    errdefer out.deinit(allocator);
+    var out = try initStrainResults(allocator, input.num_frames, input.nss_x, input.nss_y);
+    errdefer deinitStrainResults(allocator, &out);
 
     for (0..input.num_frames) |frame| {
         if (input.use_3d_coordinates) {
@@ -1065,7 +1065,7 @@ pub fn calculateStrain(
             else
                 try std.fmt.allocPrint(allocator, "frame_{d:0>4}", .{frame});
             defer allocator.free(fname);
-            try out.writeFrameToDisk(allocator, io, frame, conf.save, fname);
+            try writeFrameToDisk(&out, allocator, io, frame, conf.save, fname);
         }
     }
 

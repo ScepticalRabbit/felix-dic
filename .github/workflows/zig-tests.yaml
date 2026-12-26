@@ -1,0 +1,50 @@
+name: Zig Tests
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: felix-dic
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: felix-dic
+
+      - name: Checkout Lagomath
+        uses: actions/checkout@v4
+        with:
+          repository: Computer-Aided-Validation-Laboratory/lagomath
+          ref: a9071bfe2a225d5c250b7b51f2151e7b68c6aa80
+          path: lagomath
+
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libtiff-dev
+
+      - name: Run native unit tests
+        run: zig build test-unit -Doptimize=Debug -Dsimd=on
+
+      - name: Run native strain tests
+        run: zig build test-strain -Doptimize=ReleaseSafe -Dsimd=on

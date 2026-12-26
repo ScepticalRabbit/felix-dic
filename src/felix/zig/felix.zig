@@ -5,32 +5,18 @@
 // Licensed under the MIT License (see LICENSE file for details)
 // --------------------------------------------------------------------------------------
 
-pub const correlate = @import("correlate.zig");
-pub const calib = @import("calib.zig");
-pub const config = @import("config.zig");
-pub const fourier = @import("fourier.zig");
-pub const image = @import("image.zig");
-pub const interp = @import("interp.zig");
-pub const multiwindow = @import("multiwindow.zig");
-pub const optimizer = @import("optimizer.zig");
-pub const parachunkexec = @import("parachunkexec.zig");
-pub const results = @import("results.zig");
-pub const reliability_scalar = @import("reliability_scalar.zig");
-pub const roi = @import("roi.zig");
-pub const roi_update = @import("roi_update.zig");
-pub const scalingpolicy = @import("scalingpolicy.zig");
-pub const scans = @import("scans.zig");
-pub const shapefunc = @import("shapefunc.zig");
-pub const smooth = @import("smooth.zig");
-pub const stereo = @import("stereo.zig");
-pub const strain = @import("strain.zig");
-pub const subset = @import("subset.zig");
+const calib = @import("calib.zig");
+const config = @import("config.zig");
+const correlate = @import("correlate.zig");
+const image = @import("image.zig");
+const results = @import("results.zig");
+const roi = @import("roi.zig");
+const strain = @import("strain.zig");
 
 pub const correlate2dImages = correlate.correlate2dImages;
 pub const correlate2dFiles = correlate.correlate2dFiles;
 pub const correlate3dImages = correlate.correlate3dImages;
 pub const correlate3dFiles = correlate.correlate3dFiles;
-pub const shouldUpdateRef = correlate.shouldUpdateRef;
 
 pub const calculateStrain = strain.calculateStrain;
 pub const calculateStrain2dFromDic = strain.calculateStrain2dFromDic;
@@ -67,4 +53,15 @@ pub const StrainResults = strain.StrainResults;
 
 pub const loadCalibFile = calib.loadCalibFile;
 pub const readTiff = image.readTiff;
-pub const applyGaussianFilter = image.applyGaussianFilter;
+pub const getPixelF64 = image.getPixelF64;
+
+pub const initRectRoiMask = roi.initRectRoiMask;
+pub const loadRawRoiMask = roi.loadRawRoiMask;
+pub const deinitRoiMask = roi.deinitRoiMask;
+pub const deinitImage = image.deinitImage;
+pub const deinitDicResults = results.deinitDicResults;
+pub const deinitStrainResults = strain.deinitStrainResults;
+
+test {
+    _ = @import("test_unit.zig");
+}

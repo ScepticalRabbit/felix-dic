@@ -6,7 +6,13 @@
 // --------------------------------------------------------------------------------------
 
 const std = @import("std");
-const felix = @import("felix");
+const felix = @import("felix.zig");
+const correlate = @import("correlate.zig");
+const results = @import("results.zig");
+const image = @import("image.zig");
+const interp_mod = @import("interp.zig");
+const fourier = @import("fourier.zig");
+const config = @import("config.zig");
 
 fn makeSyntheticSpeckle(
     allocator: std.mem.Allocator,
@@ -37,16 +43,16 @@ fn makeSyntheticSpeckle(
 test "Bspline and Hermite interpolation and finite-difference derivatives" {
     const allocator = std.testing.allocator;
     var img = try makeSyntheticSpeckle(allocator, 64, 64, 0.0, 0.0);
-    defer img.deinit(allocator);
+    defer felix.deinitImage(allocator, &img);
 
     const routines = [_]felix.InterpRoutine{ .bspline, .hermite };
     for (routines) |routine| {
-        var interp = try felix.interp.Interpolator.init(allocator, null, routine, img);
+        var interp = try interp_mod.Interpolator.init(allocator, null, routine, img);
         defer interp.deinit(allocator);
 
         // Exact reproduction at interior integer pixel centers
         const val_int = interp.eval(20.0, 25.0);
-        try std.testing.expectApproxEqAbs(img.getPixelF64(20, 25), val_int, 1e-9);
+        try std.testing.expectApproxEqAbs(image.getPixelF64(img, 20, 25), val_int, 1e-9);
 
         // Central finite-difference check of analytical derivatives
         const sub_x: f64 = 24.37;
@@ -70,16 +76,16 @@ test "PocketFFT 2D cross-correlation subpixel peak recovery" {
     const true_u: f64 = 4.35;
     const true_v: f64 = -3.70;
     var ref_img = try makeSyntheticSpeckle(allocator, 96, 96, 0.0, 0.0);
-    defer ref_img.deinit(allocator);
+    defer felix.deinitImage(allocator, &ref_img);
     var def_img = try makeSyntheticSpeckle(allocator, 96, 96, true_u, true_v);
-    defer def_img.deinit(allocator);
+    defer felix.deinitImage(allocator, &def_img);
 
-    var interp_ref = try felix.interp.Interpolator.init(allocator, null, .bspline, ref_img);
+    var interp_ref = try interp_mod.Interpolator.init(allocator, null, .bspline, ref_img);
     defer interp_ref.deinit(allocator);
-    var interp_def = try felix.interp.Interpolator.init(allocator, null, .bspline, def_img);
+    var interp_def = try interp_mod.Interpolator.init(allocator, null, .bspline, def_img);
     defer interp_def.deinit(allocator);
 
-    var ws_f64 = try felix.fourier.FftWorkspace(f64).init(allocator, 64, 64);
+    var ws_f64 = try fourier.FftWorkspace(f64).init(allocator, 64, 64);
     defer ws_f64.deinit(allocator);
     const peak_f64 = ws_f64.singleWindowFftccPeakCentre(
         48.0,
@@ -94,7 +100,7 @@ test "PocketFFT 2D cross-correlation subpixel peak recovery" {
     try std.testing.expectApproxEqAbs(true_u, peak_f64.peak_x, 0.15);
     try std.testing.expectApproxEqAbs(true_v, peak_f64.peak_y, 0.15);
 
-    var ws_f32 = try felix.fourier.FftWorkspace(f32).init(allocator, 64, 64);
+    var ws_f32 = try fourier.FftWorkspace(f32).init(allocator, 64, 64);
     defer ws_f32.deinit(allocator);
     const peak_f32 = ws_f32.singleWindowFftccPeakCentre(
         48.0,
@@ -116,12 +122,12 @@ test "ICGN and FALM subpixel recovery on manufactured speckle" {
     const true_u: f64 = 0.65;
     const true_v: f64 = -0.45;
     var ref_img = try makeSyntheticSpeckle(allocator, 128, 128, 0.0, 0.0);
-    defer ref_img.deinit(allocator);
+    defer felix.deinitImage(allocator, &ref_img);
     var def_img = try makeSyntheticSpeckle(allocator, 128, 128, true_u, true_v);
-    defer def_img.deinit(allocator);
+    defer felix.deinitImage(allocator, &def_img);
 
-    var roi_mask = try felix.RoiMask.initRectBoundary(allocator, 128, 128, 16, 16, 16, 16);
-    defer roi_mask.deinit(allocator);
+    var roi_mask = try felix.initRectRoiMask(allocator, 128, 128, 16, 16, 16, 16);
+    defer felix.deinitRoiMask(allocator, &roi_mask);
 
     const imgs = [_]felix.Image{ ref_img, def_img };
     const seeds = [_]felix.SeedPoint{.{ .x = 64, .y = 64 }};
@@ -142,7 +148,7 @@ test "ICGN and FALM subpixel recovery on manufactured speckle" {
             .seeds = &seeds,
         };
         var res = try felix.correlate2dImages(allocator, io, &imgs, roi_mask.mask, conf);
-        defer res.deinit(allocator);
+        defer felix.deinitDicResults(allocator, &res);
 
         try std.testing.expect(res.num_ss > 0);
         for (0..res.num_ss) |ii| {
@@ -156,27 +162,27 @@ test "ICGN and FALM subpixel recovery on manufactured speckle" {
 test "Incremental reference update conditions match pyvale test_incremental.py" {
     const allocator = std.testing.allocator;
 
-    var res = try felix.results.ResultArrays.init(allocator, 2, 6);
+    var res = try results.ResultArrays.init(allocator, 2, 6);
     defer res.deinit(allocator);
 
     res.niter[0] = 4;
     res.niter[1] = 4;
     res.cost[0] = 0.5;
     res.cost[1] = 0.5;
-    try std.testing.expect(!felix.shouldUpdateRef(1, &res, .image, 1.0));
-    try std.testing.expect(felix.shouldUpdateRef(2, &res, .image, 1.0));
-    try std.testing.expect(felix.shouldUpdateRef(3, &res, .image, 2.0));
+    try std.testing.expect(!correlate.shouldUpdateRef(1, &res, .image, 1.0));
+    try std.testing.expect(correlate.shouldUpdateRef(2, &res, .image, 1.0));
+    try std.testing.expect(correlate.shouldUpdateRef(3, &res, .image, 2.0));
 
     res.cost[0] = 0.4;
     res.cost[1] = 0.6;
-    try std.testing.expect(felix.shouldUpdateRef(2, &res, .cost, 0.6));
-    try std.testing.expect(!felix.shouldUpdateRef(2, &res, .cost, 0.5));
-    try std.testing.expect(!felix.shouldUpdateRef(2, &res, .cost, 0.4));
+    try std.testing.expect(correlate.shouldUpdateRef(2, &res, .cost, 0.6));
+    try std.testing.expect(!correlate.shouldUpdateRef(2, &res, .cost, 0.5));
+    try std.testing.expect(!correlate.shouldUpdateRef(2, &res, .cost, 0.4));
 
     res.niter[0] = 4;
     res.niter[1] = 6;
-    try std.testing.expect(felix.shouldUpdateRef(2, &res, .iter, 4.9));
-    try std.testing.expect(!felix.shouldUpdateRef(2, &res, .iter, 5.0));
+    try std.testing.expect(correlate.shouldUpdateRef(2, &res, .iter, 4.9));
+    try std.testing.expect(!correlate.shouldUpdateRef(2, &res, .iter, 5.0));
 }
 
 test "Config validation rejects invalid incremental update values" {
@@ -196,7 +202,7 @@ test "Config validation rejects invalid incremental update values" {
         };
         try std.testing.expectError(
             error.InvalidIncrementalValue,
-            felix.config.validateConfig(conf, 64, 64, &mask),
+            config.validateConfig(conf, 64, 64, &mask),
         );
     }
 }

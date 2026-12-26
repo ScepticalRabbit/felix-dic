@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const felix = @import("felix");
+const demo = @import("demo_helpers.zig");
 
 const Meta = struct {
     width: usize,
@@ -36,14 +37,14 @@ pub fn main(init: std.process.Init) !void {
     defer parsed.deinit();
     const meta = parsed.value;
 
-    var roi = try felix.RoiMask.loadRawBytes(
+    var roi = try felix.loadRawRoiMask(
         allocator,
         io,
         meta.roi_mask,
         meta.width,
         meta.height,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     const paths = try allocator.alloc([]const u8, 1 + meta.def.len);
     defer allocator.free(paths);
@@ -67,6 +68,7 @@ pub fn main(init: std.process.Init) !void {
         .corr_crit = .znssd,
         .seed_strategy = .fft_multi_win,
         .corr_strategy = .reliability,
+        .num_threads = try demo.demoThreads(init, 0),
         .seeds = seeds,
         .save = .{
             .output_results = true,
@@ -77,7 +79,7 @@ pub fn main(init: std.process.Init) !void {
     };
 
     var res = try felix.correlate2dFiles(allocator, io, paths, roi.mask, conf);
-    defer res.deinit(allocator);
+    defer felix.deinitDicResults(allocator, &res);
 
     std.debug.print(
         "ex02_plate_with_hole: frames={d}, subsets={d}\n",

@@ -342,226 +342,226 @@ pub const DicResults = struct {
     stereo_xtol: ?[]f64 = null,
     stereo_niter: ?[]i32 = null,
     epi_dist_px: ?[]f64 = null,
-
-    pub fn init(
-        allocator: std.mem.Allocator,
-        num_frames: usize,
-        num_ss: usize,
-    ) !DicResults {
-        return initWithStereo(allocator, num_frames, num_ss, false);
-    }
-
-    pub fn initWithStereo(
-        allocator: std.mem.Allocator,
-        num_frames: usize,
-        num_ss: usize,
-        stereo: bool,
-    ) !DicResults {
-        const total = num_frames * num_ss;
-        const ss_x = try allocator.alloc(i32, num_ss);
-        errdefer allocator.free(ss_x);
-        const ss_y = try allocator.alloc(i32, num_ss);
-        errdefer allocator.free(ss_y);
-        const u = try allocator.alloc(f64, total);
-        errdefer allocator.free(u);
-        const v = try allocator.alloc(f64, total);
-        errdefer allocator.free(v);
-        const mag = try allocator.alloc(f64, total);
-        errdefer allocator.free(mag);
-        const cost = try allocator.alloc(f64, total);
-        errdefer allocator.free(cost);
-        const ftol = try allocator.alloc(f64, total);
-        errdefer allocator.free(ftol);
-        const xtol = try allocator.alloc(f64, total);
-        errdefer allocator.free(xtol);
-        const niter = try allocator.alloc(i32, total);
-        errdefer allocator.free(niter);
-        const converged = try allocator.alloc(u8, total);
-        errdefer allocator.free(converged);
-
-        var disparity_u: ?[]f64 = null;
-        var disparity_v: ?[]f64 = null;
-        var disparity_mag: ?[]f64 = null;
-        var x_mm: ?[]f64 = null;
-        var y_mm: ?[]f64 = null;
-        var z_mm: ?[]f64 = null;
-        var u_mm: ?[]f64 = null;
-        var v_mm: ?[]f64 = null;
-        var w_mm: ?[]f64 = null;
-        var stereo_converged: ?[]u8 = null;
-        var stereo_cost: ?[]f64 = null;
-        var stereo_ftol: ?[]f64 = null;
-        var stereo_xtol: ?[]f64 = null;
-        var stereo_niter: ?[]i32 = null;
-        var epi_dist_px: ?[]f64 = null;
-
-        errdefer {
-            if (disparity_u) |s| allocator.free(s);
-            if (disparity_v) |s| allocator.free(s);
-            if (disparity_mag) |s| allocator.free(s);
-            if (x_mm) |s| allocator.free(s);
-            if (y_mm) |s| allocator.free(s);
-            if (z_mm) |s| allocator.free(s);
-            if (u_mm) |s| allocator.free(s);
-            if (v_mm) |s| allocator.free(s);
-            if (w_mm) |s| allocator.free(s);
-            if (stereo_converged) |s| allocator.free(s);
-            if (stereo_cost) |s| allocator.free(s);
-            if (stereo_ftol) |s| allocator.free(s);
-            if (stereo_xtol) |s| allocator.free(s);
-            if (stereo_niter) |s| allocator.free(s);
-            if (epi_dist_px) |s| allocator.free(s);
-        }
-
-        if (stereo) {
-            disparity_u = try allocator.alloc(f64, total);
-            disparity_v = try allocator.alloc(f64, total);
-            disparity_mag = try allocator.alloc(f64, total);
-            x_mm = try allocator.alloc(f64, total);
-            y_mm = try allocator.alloc(f64, total);
-            z_mm = try allocator.alloc(f64, total);
-            u_mm = try allocator.alloc(f64, total);
-            v_mm = try allocator.alloc(f64, total);
-            w_mm = try allocator.alloc(f64, total);
-            stereo_converged = try allocator.alloc(u8, total);
-            stereo_cost = try allocator.alloc(f64, total);
-            stereo_ftol = try allocator.alloc(f64, total);
-            stereo_xtol = try allocator.alloc(f64, total);
-            stereo_niter = try allocator.alloc(i32, total);
-            epi_dist_px = try allocator.alloc(f64, total);
-        }
-
-        return DicResults{
-            .num_frames = num_frames,
-            .num_ss = num_ss,
-            .num_ss_x = 0,
-            .num_ss_y = 0,
-            .stereo = stereo,
-            .ss_x = ss_x,
-            .ss_y = ss_y,
-            .u = u,
-            .v = v,
-            .mag = mag,
-            .cost = cost,
-            .ftol = ftol,
-            .xtol = xtol,
-            .niter = niter,
-            .converged = converged,
-            .disparity_u = disparity_u,
-            .disparity_v = disparity_v,
-            .disparity_mag = disparity_mag,
-            .x_mm = x_mm,
-            .y_mm = y_mm,
-            .z_mm = z_mm,
-            .u_mm = u_mm,
-            .v_mm = v_mm,
-            .w_mm = w_mm,
-            .stereo_converged = stereo_converged,
-            .stereo_cost = stereo_cost,
-            .stereo_ftol = stereo_ftol,
-            .stereo_xtol = stereo_xtol,
-            .stereo_niter = stereo_niter,
-            .epi_dist_px = epi_dist_px,
-        };
-    }
-
-    pub fn deinit(self: *DicResults, allocator: std.mem.Allocator) void {
-        allocator.free(self.ss_x);
-        allocator.free(self.ss_y);
-        allocator.free(self.u);
-        allocator.free(self.v);
-        allocator.free(self.mag);
-        allocator.free(self.cost);
-        allocator.free(self.ftol);
-        allocator.free(self.xtol);
-        allocator.free(self.niter);
-        allocator.free(self.converged);
-        if (self.disparity_u) |s| allocator.free(s);
-        if (self.disparity_v) |s| allocator.free(s);
-        if (self.disparity_mag) |s| allocator.free(s);
-        if (self.x_mm) |s| allocator.free(s);
-        if (self.y_mm) |s| allocator.free(s);
-        if (self.z_mm) |s| allocator.free(s);
-        if (self.u_mm) |s| allocator.free(s);
-        if (self.v_mm) |s| allocator.free(s);
-        if (self.w_mm) |s| allocator.free(s);
-        if (self.stereo_converged) |s| allocator.free(s);
-        if (self.stereo_cost) |s| allocator.free(s);
-        if (self.stereo_ftol) |s| allocator.free(s);
-        if (self.stereo_xtol) |s| allocator.free(s);
-        if (self.stereo_niter) |s| allocator.free(s);
-        if (self.epi_dist_px) |s| allocator.free(s);
-        self.num_frames = 0;
-        self.num_ss = 0;
-    }
-
-    pub fn storeStereoFrame(
-        self: *DicResults,
-        frame: usize,
-        temporal: *const ResultArrays,
-        stereo_res: *const ResultArrays,
-        grid: *const subset_mod.SubsetGrid,
-        saveconf: config.SaveConfig,
-    ) void {
-        self.storeFrame(frame, temporal, grid, saveconf);
-        const offset = frame * self.num_ss;
-        const nan_val = std.math.nan(f64);
-        for (0..self.num_ss) |ii| {
-            const temp_ok = saveconf.output_below_threshold or temporal.valid_match[ii];
-            const st_ok = saveconf.output_below_threshold or stereo_res.valid_match[ii];
-            const out_u = if (temp_ok) stereo_res.u[ii] else nan_val;
-            const out_v = if (temp_ok) stereo_res.v[ii] else nan_val;
-            self.disparity_u.?[offset + ii] = out_u;
-            self.disparity_v.?[offset + ii] = out_v;
-            self.disparity_mag.?[offset + ii] = @sqrt(out_u * out_u + out_v * out_v);
-            self.u_mm.?[offset + ii] = if (temp_ok) stereo_res.u_world.?[ii] else nan_val;
-            self.v_mm.?[offset + ii] = if (temp_ok) stereo_res.v_world.?[ii] else nan_val;
-            self.w_mm.?[offset + ii] = if (temp_ok) stereo_res.w_world.?[ii] else nan_val;
-            self.x_mm.?[offset + ii] = if (st_ok) stereo_res.x_world.?[ii] else nan_val;
-            self.y_mm.?[offset + ii] = if (st_ok) stereo_res.y_world.?[ii] else nan_val;
-            self.z_mm.?[offset + ii] = if (st_ok) stereo_res.z_world.?[ii] else nan_val;
-            self.stereo_converged.?[offset + ii] = if (stereo_res.conv[ii]) 1 else 0;
-            self.stereo_cost.?[offset + ii] = if (st_ok) stereo_res.cost[ii] else nan_val;
-            self.stereo_ftol.?[offset + ii] = if (st_ok) stereo_res.ftol[ii] else nan_val;
-            self.stereo_xtol.?[offset + ii] = if (st_ok) stereo_res.xtol[ii] else nan_val;
-            self.stereo_niter.?[offset + ii] = stereo_res.niter[ii];
-            self.epi_dist_px.?[offset + ii] = stereo_res.epi_dist_px.?[ii];
-        }
-    }
-
-    pub fn setCoordinates(self: *DicResults, grid: *const subset_mod.SubsetGrid) void {
-        self.num_ss_x = grid.num_ss_x;
-        self.num_ss_y = grid.num_ss_y;
-        for (0..self.num_ss) |ii| {
-            self.ss_x[ii] = @intFromFloat(grid.coords[2 * ii]);
-            self.ss_y[ii] = @intFromFloat(grid.coords[2 * ii + 1]);
-        }
-    }
-
-    pub fn storeFrame(
-        self: *DicResults,
-        frame: usize,
-        source: *const ResultArrays,
-        grid: *const subset_mod.SubsetGrid,
-        saveconf: config.SaveConfig,
-    ) void {
-        if (frame == 0) {
-            self.setCoordinates(grid);
-        }
-        const offset = frame * self.num_ss;
-        const nan_val = std.math.nan(f64);
-        for (0..self.num_ss) |ii| {
-            const valid = saveconf.output_below_threshold or source.valid_match[ii];
-            const out_u = if (valid) source.u[ii] else nan_val;
-            const out_v = if (valid) source.v[ii] else nan_val;
-            self.u[offset + ii] = out_u;
-            self.v[offset + ii] = out_v;
-            self.mag[offset + ii] = @sqrt(out_u * out_u + out_v * out_v);
-            self.converged[offset + ii] = if (source.conv[ii]) 1 else 0;
-            self.cost[offset + ii] = if (valid) source.cost[ii] else nan_val;
-            self.ftol[offset + ii] = if (valid) source.ftol[ii] else nan_val;
-            self.xtol[offset + ii] = if (valid) source.xtol[ii] else nan_val;
-            self.niter[offset + ii] = source.niter[ii];
-        }
-    }
 };
+
+pub fn initDicResults(
+    allocator: std.mem.Allocator,
+    num_frames: usize,
+    num_ss: usize,
+) !DicResults {
+    return initDicResultsWithStereo(allocator, num_frames, num_ss, false);
+}
+
+pub fn initDicResultsWithStereo(
+    allocator: std.mem.Allocator,
+    num_frames: usize,
+    num_ss: usize,
+    stereo: bool,
+) !DicResults {
+    const total = num_frames * num_ss;
+    const ss_x = try allocator.alloc(i32, num_ss);
+    errdefer allocator.free(ss_x);
+    const ss_y = try allocator.alloc(i32, num_ss);
+    errdefer allocator.free(ss_y);
+    const u = try allocator.alloc(f64, total);
+    errdefer allocator.free(u);
+    const v = try allocator.alloc(f64, total);
+    errdefer allocator.free(v);
+    const mag = try allocator.alloc(f64, total);
+    errdefer allocator.free(mag);
+    const cost = try allocator.alloc(f64, total);
+    errdefer allocator.free(cost);
+    const ftol = try allocator.alloc(f64, total);
+    errdefer allocator.free(ftol);
+    const xtol = try allocator.alloc(f64, total);
+    errdefer allocator.free(xtol);
+    const niter = try allocator.alloc(i32, total);
+    errdefer allocator.free(niter);
+    const converged = try allocator.alloc(u8, total);
+    errdefer allocator.free(converged);
+
+    var disparity_u: ?[]f64 = null;
+    var disparity_v: ?[]f64 = null;
+    var disparity_mag: ?[]f64 = null;
+    var x_mm: ?[]f64 = null;
+    var y_mm: ?[]f64 = null;
+    var z_mm: ?[]f64 = null;
+    var u_mm: ?[]f64 = null;
+    var v_mm: ?[]f64 = null;
+    var w_mm: ?[]f64 = null;
+    var stereo_converged: ?[]u8 = null;
+    var stereo_cost: ?[]f64 = null;
+    var stereo_ftol: ?[]f64 = null;
+    var stereo_xtol: ?[]f64 = null;
+    var stereo_niter: ?[]i32 = null;
+    var epi_dist_px: ?[]f64 = null;
+
+    errdefer {
+        if (disparity_u) |s| allocator.free(s);
+        if (disparity_v) |s| allocator.free(s);
+        if (disparity_mag) |s| allocator.free(s);
+        if (x_mm) |s| allocator.free(s);
+        if (y_mm) |s| allocator.free(s);
+        if (z_mm) |s| allocator.free(s);
+        if (u_mm) |s| allocator.free(s);
+        if (v_mm) |s| allocator.free(s);
+        if (w_mm) |s| allocator.free(s);
+        if (stereo_converged) |s| allocator.free(s);
+        if (stereo_cost) |s| allocator.free(s);
+        if (stereo_ftol) |s| allocator.free(s);
+        if (stereo_xtol) |s| allocator.free(s);
+        if (stereo_niter) |s| allocator.free(s);
+        if (epi_dist_px) |s| allocator.free(s);
+    }
+
+    if (stereo) {
+        disparity_u = try allocator.alloc(f64, total);
+        disparity_v = try allocator.alloc(f64, total);
+        disparity_mag = try allocator.alloc(f64, total);
+        x_mm = try allocator.alloc(f64, total);
+        y_mm = try allocator.alloc(f64, total);
+        z_mm = try allocator.alloc(f64, total);
+        u_mm = try allocator.alloc(f64, total);
+        v_mm = try allocator.alloc(f64, total);
+        w_mm = try allocator.alloc(f64, total);
+        stereo_converged = try allocator.alloc(u8, total);
+        stereo_cost = try allocator.alloc(f64, total);
+        stereo_ftol = try allocator.alloc(f64, total);
+        stereo_xtol = try allocator.alloc(f64, total);
+        stereo_niter = try allocator.alloc(i32, total);
+        epi_dist_px = try allocator.alloc(f64, total);
+    }
+
+    return DicResults{
+        .num_frames = num_frames,
+        .num_ss = num_ss,
+        .num_ss_x = 0,
+        .num_ss_y = 0,
+        .stereo = stereo,
+        .ss_x = ss_x,
+        .ss_y = ss_y,
+        .u = u,
+        .v = v,
+        .mag = mag,
+        .cost = cost,
+        .ftol = ftol,
+        .xtol = xtol,
+        .niter = niter,
+        .converged = converged,
+        .disparity_u = disparity_u,
+        .disparity_v = disparity_v,
+        .disparity_mag = disparity_mag,
+        .x_mm = x_mm,
+        .y_mm = y_mm,
+        .z_mm = z_mm,
+        .u_mm = u_mm,
+        .v_mm = v_mm,
+        .w_mm = w_mm,
+        .stereo_converged = stereo_converged,
+        .stereo_cost = stereo_cost,
+        .stereo_ftol = stereo_ftol,
+        .stereo_xtol = stereo_xtol,
+        .stereo_niter = stereo_niter,
+        .epi_dist_px = epi_dist_px,
+    };
+}
+
+pub fn deinitDicResults(allocator: std.mem.Allocator, self: *DicResults) void {
+    allocator.free(self.ss_x);
+    allocator.free(self.ss_y);
+    allocator.free(self.u);
+    allocator.free(self.v);
+    allocator.free(self.mag);
+    allocator.free(self.cost);
+    allocator.free(self.ftol);
+    allocator.free(self.xtol);
+    allocator.free(self.niter);
+    allocator.free(self.converged);
+    if (self.disparity_u) |s| allocator.free(s);
+    if (self.disparity_v) |s| allocator.free(s);
+    if (self.disparity_mag) |s| allocator.free(s);
+    if (self.x_mm) |s| allocator.free(s);
+    if (self.y_mm) |s| allocator.free(s);
+    if (self.z_mm) |s| allocator.free(s);
+    if (self.u_mm) |s| allocator.free(s);
+    if (self.v_mm) |s| allocator.free(s);
+    if (self.w_mm) |s| allocator.free(s);
+    if (self.stereo_converged) |s| allocator.free(s);
+    if (self.stereo_cost) |s| allocator.free(s);
+    if (self.stereo_ftol) |s| allocator.free(s);
+    if (self.stereo_xtol) |s| allocator.free(s);
+    if (self.stereo_niter) |s| allocator.free(s);
+    if (self.epi_dist_px) |s| allocator.free(s);
+    self.num_frames = 0;
+    self.num_ss = 0;
+}
+
+pub fn storeStereoFrame(
+    self: *DicResults,
+    frame: usize,
+    temporal: *const ResultArrays,
+    stereo_res: *const ResultArrays,
+    grid: *const subset_mod.SubsetGrid,
+    saveconf: config.SaveConfig,
+) void {
+    storeFrame(self, frame, temporal, grid, saveconf);
+    const offset = frame * self.num_ss;
+    const nan_val = std.math.nan(f64);
+    for (0..self.num_ss) |ii| {
+        const temp_ok = saveconf.output_below_threshold or temporal.valid_match[ii];
+        const st_ok = saveconf.output_below_threshold or stereo_res.valid_match[ii];
+        const out_u = if (temp_ok) stereo_res.u[ii] else nan_val;
+        const out_v = if (temp_ok) stereo_res.v[ii] else nan_val;
+        self.disparity_u.?[offset + ii] = out_u;
+        self.disparity_v.?[offset + ii] = out_v;
+        self.disparity_mag.?[offset + ii] = @sqrt(out_u * out_u + out_v * out_v);
+        self.u_mm.?[offset + ii] = if (temp_ok) stereo_res.u_world.?[ii] else nan_val;
+        self.v_mm.?[offset + ii] = if (temp_ok) stereo_res.v_world.?[ii] else nan_val;
+        self.w_mm.?[offset + ii] = if (temp_ok) stereo_res.w_world.?[ii] else nan_val;
+        self.x_mm.?[offset + ii] = if (st_ok) stereo_res.x_world.?[ii] else nan_val;
+        self.y_mm.?[offset + ii] = if (st_ok) stereo_res.y_world.?[ii] else nan_val;
+        self.z_mm.?[offset + ii] = if (st_ok) stereo_res.z_world.?[ii] else nan_val;
+        self.stereo_converged.?[offset + ii] = if (stereo_res.conv[ii]) 1 else 0;
+        self.stereo_cost.?[offset + ii] = if (st_ok) stereo_res.cost[ii] else nan_val;
+        self.stereo_ftol.?[offset + ii] = if (st_ok) stereo_res.ftol[ii] else nan_val;
+        self.stereo_xtol.?[offset + ii] = if (st_ok) stereo_res.xtol[ii] else nan_val;
+        self.stereo_niter.?[offset + ii] = stereo_res.niter[ii];
+        self.epi_dist_px.?[offset + ii] = stereo_res.epi_dist_px.?[ii];
+    }
+}
+
+pub fn setCoordinates(self: *DicResults, grid: *const subset_mod.SubsetGrid) void {
+    self.num_ss_x = grid.num_ss_x;
+    self.num_ss_y = grid.num_ss_y;
+    for (0..self.num_ss) |ii| {
+        self.ss_x[ii] = @intFromFloat(grid.coords[2 * ii]);
+        self.ss_y[ii] = @intFromFloat(grid.coords[2 * ii + 1]);
+    }
+}
+
+pub fn storeFrame(
+    self: *DicResults,
+    frame: usize,
+    source: *const ResultArrays,
+    grid: *const subset_mod.SubsetGrid,
+    saveconf: config.SaveConfig,
+) void {
+    if (frame == 0) {
+        setCoordinates(self, grid);
+    }
+    const offset = frame * self.num_ss;
+    const nan_val = std.math.nan(f64);
+    for (0..self.num_ss) |ii| {
+        const valid = saveconf.output_below_threshold or source.valid_match[ii];
+        const out_u = if (valid) source.u[ii] else nan_val;
+        const out_v = if (valid) source.v[ii] else nan_val;
+        self.u[offset + ii] = out_u;
+        self.v[offset + ii] = out_v;
+        self.mag[offset + ii] = @sqrt(out_u * out_u + out_v * out_v);
+        self.converged[offset + ii] = if (source.conv[ii]) 1 else 0;
+        self.cost[offset + ii] = if (valid) source.cost[ii] else nan_val;
+        self.ftol[offset + ii] = if (valid) source.ftol[ii] else nan_val;
+        self.xtol[offset + ii] = if (valid) source.xtol[ii] else nan_val;
+        self.niter[offset + ii] = source.niter[ii];
+    }
+}

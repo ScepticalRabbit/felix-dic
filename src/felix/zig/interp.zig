@@ -61,7 +61,7 @@ pub const Bspline = struct {
                         const src_x: usize = @intCast(
                             std.math.clamp(@as(isize, @intCast(xx)) - 2, 0, max_x),
                         );
-                        const px_val = ctx.img.getPixelF64(src_x, src_y);
+                        const px_val = image_mod.getPixelF64(ctx.img, src_x, src_y);
                         ctx.bspline.coeff_padded[dst_row + xx] = px_val;
                     }
                 }
@@ -357,7 +357,7 @@ pub const Hermite = struct {
 
         for (0..px_vert) |yy| {
             for (0..px_hori) |xx| {
-                image[yy * px_hori + xx] = img.getPixelF64(xx, yy);
+                image[yy * px_hori + xx] = image_mod.getPixelF64(img, xx, yy);
             }
         }
 

@@ -22,15 +22,15 @@ pub const ShapeFunc = enum {
     rigid,
     affine,
     quad,
-
-    pub fn numParams(self: ShapeFunc) usize {
-        return switch (self) {
-            .rigid => 2,
-            .affine => 6,
-            .quad => 12,
-        };
-    }
 };
+
+pub fn numShapeParams(self: ShapeFunc) usize {
+    return switch (self) {
+        .rigid => 2,
+        .affine => 6,
+        .quad => 12,
+    };
+}
 
 pub const InterpRoutine = enum {
     bspline,

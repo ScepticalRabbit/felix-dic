@@ -1,0 +1,72 @@
+name: Python Package Build
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build_and_test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: felix-dic
+    env:
+      LAGOBIND_ZIG: system
+      QT_QPA_PLATFORM: offscreen
+      PYVISTA_OFF_SCREEN: "true"
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: felix-dic
+
+      - name: Checkout Lagomath
+        uses: actions/checkout@v4
+        with:
+          repository: Computer-Aided-Validation-Laboratory/lagomath
+          ref: a9071bfe2a225d5c250b7b51f2151e7b68c6aa80
+          path: lagomath
+
+      - name: Set up Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: felix-dic/pyproject.toml
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libtiff-dev libglu1-mesa
+
+      - name: Install build and test dependencies
+        run: python -m pip install build pytest lagobind==2026.12.0 pyvale==2026.11.2
+
+      - name: Check generated ABI
+        run: lagobind gen --check
+
+      - name: Build and install the Felix wheel
+        run: |
+          python -m build --wheel
+          python -m pip install dist/*.whl
+
+      - name: Prepare demo datasets
+        run: python scripts/prep_pyvale_examples.py --demos-only
+
+      - name: Run Python tests and Zig demo parity
+        run: python -m pytest --pyargs felix.pytests -s -ra

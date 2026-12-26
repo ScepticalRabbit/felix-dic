@@ -565,7 +565,7 @@ pub fn runFinestRasterRepair(
     const half_y: f64 = @floatFromInt(@divTrunc(ss_grid.size_y, 2));
 
     const S = buildconfig.S;
-    const num_params = conf.shape_func.numParams();
+    const num_params = config.numShapeParams(conf.shape_func);
 
     const Ctx = struct {
         allocator: std.mem.Allocator,

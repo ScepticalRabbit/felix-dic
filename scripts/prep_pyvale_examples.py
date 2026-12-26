@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import shutil
 from pathlib import Path
@@ -438,14 +439,23 @@ def prep_stereo_test_datasets() -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--demos-only",
+        action="store_true",
+        help="Prepare the demo inputs without the separate native parity fixtures.",
+    )
+    args = parser.parse_args()
+
     prep_ex02_plate_with_hole()
     prep_ex04_dic_challenge()
     prep_ex06_incremental()
     prep_ex09_stereo_platehole()
     prep_ex10_dic_chal()
     prep_ex11_crack_detection()
-    prep_test_datasets()
-    prep_stereo_test_datasets()
+    if not args.demos_only:
+        prep_test_datasets()
+        prep_stereo_test_datasets()
 
 
 if __name__ == "__main__":

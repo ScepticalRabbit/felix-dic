@@ -47,7 +47,7 @@ pub const OptimizerSimd = struct {
         size_y: usize,
     ) !OptimizerSimd {
         const num_px = size_x * size_y;
-        const num_params = shape_func.numParams();
+        const num_params = config.numShapeParams(shape_func);
 
         const local_x = try allocator.alloc(f64, num_px);
         errdefer allocator.free(local_x);
@@ -257,7 +257,7 @@ pub const OptimizerSimd = struct {
         interp_ref: *const interp_mod.Interpolator,
         interp_def: *const interp_mod.Interpolator,
     ) [S]optimizer_mod.OptResult {
-        const N = comptime SHAPE.numParams();
+        const N = comptime config.numShapeParams(SHAPE);
         const num_px = self.num_px;
         const n_f: VecSF = @splat(@as(f64, @floatFromInt(num_px)));
         const zero: VecSF = @splat(0.0);

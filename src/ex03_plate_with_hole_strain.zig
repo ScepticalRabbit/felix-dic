@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const felix = @import("felix");
+const demo = @import("demo_helpers.zig");
 
 const Meta = struct {
     width: usize,
@@ -36,14 +37,14 @@ pub fn main(init: std.process.Init) !void {
     defer parsed.deinit();
     const meta = parsed.value;
 
-    var roi = try felix.RoiMask.loadRawBytes(
+    var roi = try felix.loadRawRoiMask(
         allocator,
         io,
         meta.roi_mask,
         meta.width,
         meta.height,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     const paths = try allocator.alloc([]const u8, 1 + meta.def.len);
     defer allocator.free(paths);
@@ -59,6 +60,7 @@ pub fn main(init: std.process.Init) !void {
         seeds[ii] = .{ .x = meta.seed[2 * ii], .y = meta.seed[2 * ii + 1] };
     }
 
+    const threads = try demo.demoThreads(init, 0);
     var dic_res = try felix.correlate2dFiles(allocator, io, paths, roi.mask, .{
         .subset_size = meta.subset_size,
         .subset_step = meta.subset_step,
@@ -67,9 +69,10 @@ pub fn main(init: std.process.Init) !void {
         .corr_crit = .znssd,
         .seed_strategy = .fft_multi_win,
         .corr_strategy = .reliability,
+        .num_threads = threads,
         .seeds = seeds,
     });
-    defer dic_res.deinit(allocator);
+    defer felix.deinitDicResults(allocator, &dic_res);
 
     var strain_res = try felix.calculateStrain2dFromDic(
         allocator,
@@ -80,6 +83,7 @@ pub fn main(init: std.process.Init) !void {
             .poly_order = .q4,
             .form = .almansi,
             .partial_window = 1.0,
+            .num_threads = threads,
             .save = .{
                 .output_results = true,
                 .basepath = "out/ex03_plate_with_hole_strain",
@@ -89,7 +93,7 @@ pub fn main(init: std.process.Init) !void {
         },
         &.{},
     );
-    defer strain_res.deinit(allocator);
+    defer felix.deinitStrainResults(allocator, &strain_res);
 
     var valid_last: usize = 0;
     const last_off = (strain_res.num_frames - 1) * strain_res.nwindows;

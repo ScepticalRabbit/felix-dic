@@ -59,7 +59,7 @@ fn runCase(
         );
         return;
     };
-    defer res.deinit(allocator);
+    defer felix.deinitDicResults(allocator, &res);
     const t1 = std.Io.Clock.awake.now(io);
     const ms = @as(f64, @floatFromInt(t0.durationTo(t1).nanoseconds)) / 1e6;
 
@@ -209,7 +209,7 @@ fn runCaseStereo(
         );
         return;
     };
-    defer res.deinit(allocator);
+    defer felix.deinitDicResults(allocator, &res);
     const t1 = std.Io.Clock.awake.now(io);
     const ms = @as(f64, @floatFromInt(t0.durationTo(t1).nanoseconds)) / 1e6;
 
@@ -300,14 +300,14 @@ pub fn main(init: std.process.Init) !void {
             "dicstress/out/calib_stereo.txt",
             ',',
         );
-        var roi = try felix.RoiMask.loadRawBytes(
+        var roi = try felix.loadRawRoiMask(
             allocator,
             io,
             "dicstress/out/roi_mask_3d.bin",
             2464,
             2056,
         );
-        defer roi.deinit(allocator);
+        defer felix.deinitRoiMask(allocator, &roi);
 
         const seeds = [_]felix.SeedPoint{.{ .x = 1231, .y = 1995 }};
         const stereo_cases = [_]struct {
@@ -441,14 +441,14 @@ pub fn main(init: std.process.Init) !void {
         return;
     }
 
-    var roi = try felix.RoiMask.loadRawBytes(
+    var roi = try felix.loadRawRoiMask(
         allocator,
         io,
         "dicstress/out/roi_mask.bin",
         2464,
         2056,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     const seeds = [_]felix.SeedPoint{.{ .x = 1995, .y = 1950 }};
 

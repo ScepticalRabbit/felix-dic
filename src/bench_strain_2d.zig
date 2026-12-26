@@ -118,7 +118,7 @@ pub fn main(init: std.process.Init) !void {
     // Warmup
     {
         var warm = try felix.calculateStrain(allocator, io, input, conf);
-        warm.deinit(allocator);
+        felix.deinitStrainResults(allocator, &warm);
     }
 
     const times_ms = try allocator.alloc(f64, runs);
@@ -128,7 +128,7 @@ pub fn main(init: std.process.Init) !void {
         const t0 = std.Io.Clock.awake.now(io);
         var res = try felix.calculateStrain(allocator, io, input, conf);
         const t1 = std.Io.Clock.awake.now(io);
-        res.deinit(allocator);
+        felix.deinitStrainResults(allocator, &res);
         const elapsed_ns = t0.durationTo(t1).nanoseconds;
         times_ms[rr] = @as(f64, @floatFromInt(elapsed_ns)) / 1.0e6;
     }

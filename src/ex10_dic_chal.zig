@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const felix = @import("felix");
+const demo = @import("demo_helpers.zig");
 
 const Meta = struct {
     width: usize,
@@ -37,14 +38,14 @@ pub fn main(init: std.process.Init) !void {
     const meta = parsed.value;
 
     const calib = try felix.loadCalibFile(allocator, io, meta.calib, ',');
-    var roi = try felix.RoiMask.loadRawBytes(
+    var roi = try felix.loadRawRoiMask(
         allocator,
         io,
         meta.roi_mask,
         meta.width,
         meta.height,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     const num_seeds = meta.seed.len / 2;
     const seeds = try allocator.alloc(felix.SeedPoint, num_seeds);
@@ -73,11 +74,12 @@ pub fn main(init: std.process.Init) !void {
             .corr_strategy = .reliability,
             .optimizer = .icgn,
             .seeds = seeds,
-            .num_threads = 8,
+            .num_threads = try demo.demoThreads(init, 8),
         },
     );
-    defer res.deinit(allocator);
+    defer felix.deinitDicResults(allocator, &res);
     const t1 = std.Io.Clock.awake.now(io);
+    try demo.writeStereoCsv(allocator, io, "out/ex10_dic_chal", &res);
 
     const ms = @as(f64, @floatFromInt(t0.durationTo(t1).nanoseconds)) / 1e6;
     const z_mm = res.z_mm.?;

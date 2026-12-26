@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const felix = @import("felix");
+const demo = @import("demo_helpers.zig");
 
 const Meta = struct {
     width: usize,
@@ -37,14 +38,14 @@ pub fn main(init: std.process.Init) !void {
     defer parsed.deinit();
     const meta = parsed.value;
 
-    var roi = try felix.RoiMask.loadRawBytes(
+    var roi = try felix.loadRawRoiMask(
         allocator,
         io,
         meta.roi_mask,
         meta.width,
         meta.height,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     const paths = [_][]const u8{ meta.ref, meta.def[0] };
     const num_seeds = meta.seed.len / 2;
@@ -64,6 +65,7 @@ pub fn main(init: std.process.Init) !void {
         .shape_func = .affine,
         .seed_strategy = .fft_multi_win,
         .corr_strategy = .reliability,
+        .num_threads = try demo.demoThreads(init, 0),
         .seeds = seeds,
         .save = .{
             .output_results = true,
@@ -74,7 +76,7 @@ pub fn main(init: std.process.Init) !void {
     };
 
     var res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, conf);
-    defer res.deinit(allocator);
+    defer felix.deinitDicResults(allocator, &res);
 
     var valid_count: usize = 0;
     for (0..res.num_ss) |ii| {

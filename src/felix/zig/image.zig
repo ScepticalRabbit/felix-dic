@@ -42,45 +42,45 @@ pub const Image = struct {
     width: usize,
     height: usize,
     data: PixelData,
-
-    pub fn deinit(self: *Image, allocator: std.mem.Allocator) void {
-        switch (self.data) {
-            .u8 => |slice| allocator.free(slice),
-            .u16 => |slice| allocator.free(slice),
-            .u32 => |slice| allocator.free(slice),
-            .f32 => |slice| allocator.free(slice),
-            .f64 => |slice| allocator.free(slice),
-        }
-        self.width = 0;
-        self.height = 0;
-    }
-
-    pub fn clone(self: Image, allocator: std.mem.Allocator) !Image {
-        const cloned_data: PixelData = switch (self.data) {
-            .u8 => |slice| .{ .u8 = try allocator.dupe(u8, slice) },
-            .u16 => |slice| .{ .u16 = try allocator.dupe(u16, slice) },
-            .u32 => |slice| .{ .u32 = try allocator.dupe(u32, slice) },
-            .f32 => |slice| .{ .f32 = try allocator.dupe(f32, slice) },
-            .f64 => |slice| .{ .f64 = try allocator.dupe(f64, slice) },
-        };
-        return Image{
-            .width = self.width,
-            .height = self.height,
-            .data = cloned_data,
-        };
-    }
-
-    pub fn getPixelF64(self: Image, px_x: usize, px_y: usize) f64 {
-        const idx = px_y * self.width + px_x;
-        return switch (self.data) {
-            .u8 => |slice| @floatFromInt(slice[idx]),
-            .u16 => |slice| @floatFromInt(slice[idx]),
-            .u32 => |slice| @floatFromInt(slice[idx]),
-            .f32 => |slice| @floatCast(slice[idx]),
-            .f64 => |slice| slice[idx],
-        };
-    }
 };
+
+pub fn deinitImage(allocator: std.mem.Allocator, self: *Image) void {
+    switch (self.data) {
+        .u8 => |slice| allocator.free(slice),
+        .u16 => |slice| allocator.free(slice),
+        .u32 => |slice| allocator.free(slice),
+        .f32 => |slice| allocator.free(slice),
+        .f64 => |slice| allocator.free(slice),
+    }
+    self.width = 0;
+    self.height = 0;
+}
+
+pub fn cloneImage(self: Image, allocator: std.mem.Allocator) !Image {
+    const cloned_data: PixelData = switch (self.data) {
+        .u8 => |slice| .{ .u8 = try allocator.dupe(u8, slice) },
+        .u16 => |slice| .{ .u16 = try allocator.dupe(u16, slice) },
+        .u32 => |slice| .{ .u32 = try allocator.dupe(u32, slice) },
+        .f32 => |slice| .{ .f32 = try allocator.dupe(f32, slice) },
+        .f64 => |slice| .{ .f64 = try allocator.dupe(f64, slice) },
+    };
+    return Image{
+        .width = self.width,
+        .height = self.height,
+        .data = cloned_data,
+    };
+}
+
+pub fn getPixelF64(self: Image, px_x: usize, px_y: usize) f64 {
+    const idx = px_y * self.width + px_x;
+    return switch (self.data) {
+        .u8 => |slice| @floatFromInt(slice[idx]),
+        .u16 => |slice| @floatFromInt(slice[idx]),
+        .u32 => |slice| @floatFromInt(slice[idx]),
+        .f32 => |slice| @floatCast(slice[idx]),
+        .f64 => |slice| slice[idx],
+    };
+}
 
 pub const ImageError = error{
     OpenFailed,

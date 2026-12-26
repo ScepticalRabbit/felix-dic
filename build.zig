@@ -90,12 +90,30 @@ pub fn build(b: *std.Build) void {
     });
     configureModuleLinks(b, felix_module);
 
+    const abi_module = b.createModule(.{
+        .root_source_file = b.path("src/felix/zig/c_felix.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = strip,
+        .pic = true,
+        .imports = &.{.{ .name = "felix", .module = felix_module }},
+    });
+    const python_dynamic = b.addLibrary(.{
+        .name = "c_felix",
+        .linkage = .dynamic,
+        .root_module = abi_module,
+    });
+    python_dynamic.install_name = "@rpath/libc_felix.dylib";
+    const dynamic_install = b.addInstallArtifact(python_dynamic, .{
+        .dest_dir = .{ .override = .prefix },
+        .implib_dir = if (target.result.os.tag == .windows)
+            .{ .override = .prefix }
+        else
+            .disabled,
+    });
+    b.step("python-library", "Build the shared Felix Python library").dependOn(&dynamic_install.step);
+
     const tests = [_]TestEntry{
-        .{
-            .step_name = "test-unit",
-            .description = "Run native unit and synthetic DIC tests",
-            .source_path = "src/test_unit.zig",
-        },
         .{
             .step_name = "test-parity",
             .description = "Run pyvale 2D DIC parity test suite",
@@ -113,7 +131,10 @@ pub fn build(b: *std.Build) void {
         },
     };
 
-    const all_tests_step = b.step("test", "Run unit tests");
+    const unit_test = b.addTest(.{ .root_module = felix_module });
+    const run_unit = b.addRunArtifact(unit_test);
+    b.step("test-unit", "Run native unit and synthetic DIC tests").dependOn(&run_unit.step);
+    b.step("test", "Run unit tests").dependOn(&run_unit.step);
     for (tests) |entry| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(entry.source_path),
@@ -129,9 +150,6 @@ pub fn build(b: *std.Build) void {
         const run_test = b.addRunArtifact(test_exe);
         const test_step = b.step(entry.step_name, entry.description);
         test_step.dependOn(&run_test.step);
-        if (std.mem.eql(u8, entry.step_name, "test-unit")) {
-            all_tests_step.dependOn(&run_test.step);
-        }
     }
 
     const examples = [_]ExeEntry{
@@ -209,6 +227,7 @@ pub fn build(b: *std.Build) void {
         },
     };
 
+    const demos = b.step("run-all-demos", "Run all Felix demos");
     for (examples) |entry| {
         const exe_mod = b.createModule(.{
             .root_source_file = b.path(entry.source_path),
@@ -224,12 +243,16 @@ pub fn build(b: *std.Build) void {
             .name = entry.exe_name,
             .root_module = exe_mod,
         });
-        b.installArtifact(exe);
+        const install = b.addInstallArtifact(exe, .{});
+        b.getInstallStep().dependOn(&install.step);
 
         const run_cmd = b.addRunArtifact(exe);
-        run_cmd.step.dependOn(b.getInstallStep());
+        run_cmd.step.dependOn(&install.step);
         run_cmd.addPassthruArgs();
         const run_step = b.step(entry.step_name, entry.description);
         run_step.dependOn(&run_cmd.step);
+        if (std.mem.startsWith(u8, entry.step_name, "ex")) {
+            demos.dependOn(&run_cmd.step);
+        }
     }
 }

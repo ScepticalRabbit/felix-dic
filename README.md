@@ -4,13 +4,15 @@
 
 <p align="center">
   <a href="https://ziglang.org/download/"><img src="https://img.shields.io/badge/Zig-0.17.1-F7A41D?logo=zig&logoColor=white" alt="Zig version"></a>
-  <a href="https://github.com/Computer-Aided-Validation-Laboratory/felix-dic/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/stage-Stage%201%20(Native%20Zig)-informational" alt="Development stage">
+  <a href="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/zig-tests.yaml"><img src="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/zig-tests.yaml/badge.svg?branch=main" alt="Zig tests"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white" alt="Supported Python versions"></a>
+  <a href="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/python-package.yaml"><img src="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/python-package.yaml/badge.svg?branch=main" alt="Python tests"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
 </p>
 
 Felix (`felix-dic`) is an experimental native Zig digital image correlation (DIC) engine developed as a translation and greenfield performance optimisation of the [`pyvale`](https://github.com/Computer-Aided-Validation-Laboratory/pyvale) DIC and strain modules. It supports 2D and 3D stereo displacement measurement (`ICGN` and `FALM` optimisers, `SSD`/`NSSD`/`ZNSSD` criteria, `RIGID`/`AFFINE`/`QUAD` shape functions, B-spline and Hermite interpolation, multiwindow and reliability-guided scanning, incremental reference updates, and DLT stereo triangulation) as well as 2D planar and 3D surface strain calculation (`Q4`/`Q9` local polynomial fitting across all five strain formulations).
 
-Felix's Zig core uses stack-resident linear algebra via [`lagomath`](https://github.com/Computer-Aided-Validation-Laboratory/lagomath), vendored PocketFFT for FFT cross-correlation, zero-allocation per-worker scratch buffers, and `std.Io`-backed chunked parallelism (`ParaChunkExecutor`). Felix is currently a pure Zig; C ABI and Python bindings are planned for the future.
+Felix's Zig core uses stack-resident linear algebra via [`lagomath`](https://github.com/Computer-Aided-Validation-Laboratory/lagomath), vendored PocketFFT for FFT cross-correlation, zero-allocation per-worker scratch buffers, and `std.Io`-backed chunked parallelism (`ParaChunkExecutor`). The Python bindings use Lagobind and Cython to call the Zig engine from NumPy workflows.
 
 ## Quick start: Zig
 
@@ -22,10 +24,10 @@ Run the native unit and synthetic test suite from the repository root:
 zig build test-unit
 ```
 
-To prepare the `pyvale` example and parity test datasets (requires a Python environment with `pyvale` installed, e.g. `.venv`):
+Prepare the demo datasets in a Python environment with `pyvale` installed:
 
 ```shell
-.venv/bin/python scripts/prep_pyvale_examples.py
+.venv/bin/python scripts/prep_pyvale_examples.py --demos-only
 ```
 
 Then build and run an example in optimised mode:
@@ -34,9 +36,24 @@ Then build and run an example in optimised mode:
 zig build ex04 -Doptimize=ReleaseFast
 ```
 
-## User Examples
+## Quick start: Python
 
-Run all Zig commands from the repository root after preparing datasets with `scripts/prep_pyvale_examples.py`. Browse the complete examples in [`./src/`](./src/).
+Create a Python 3.11 or newer virtual environment. Install Felix from the repository root with the same system `libtiff` and sibling Lagomath checkout used for Zig.
+
+```shell
+python -m venv .venv
+.venv/bin/python -m pip install -e '.[dev]'
+.venv/bin/python scripts/prep_pyvale_examples.py --demos-only
+.venv/bin/python -m felix.pydemos.ex04_dic_challenge
+```
+
+Use `import felix` for the public Python API. Call `felix.correlate2d(...)` or `felix.correlate3d(...)` with NumPy image stacks, or use `felix.correlate2d_files(...)` and `felix.correlate3d_files(...)` for TIFF sequences. Pass correlation results to `felix.calculate_strain(...)`.
+
+## User Demos
+
+Run the demos from the repository root after preparing the datasets. Both versions write to `out/`, with the Python directories prefixed by `py_`. For example, `ex04` writes to `out/ex04_dic_challenge/` in Zig and `out/py_ex04_dic_challenge/` in Python.
+
+Browse the [Zig demos](./src/) or [Python demos](./src/felix/pydemos/).
 
 ### 2D Plate with a hole (`ex02` & `ex03`)
 
@@ -44,7 +61,9 @@ Run all Zig commands from the repository root after preparing datasets with `scr
 
 ```shell
 zig build ex02 -Doptimize=ReleaseFast
+.venv/bin/python -m felix.pydemos.ex02_plate_with_hole
 zig build ex03 -Doptimize=ReleaseFast
+.venv/bin/python -m felix.pydemos.ex03_plate_with_hole_strain
 ```
 
 ### 2D DIC Challenge 2.0 (`ex04`)
@@ -53,6 +72,7 @@ High-resolution (`4000×501`, `subset_step=1`, 17×17 subsets) 2D DIC Challenge 
 
 ```shell
 zig build ex04 -Doptimize=ReleaseFast
+.venv/bin/python -m felix.pydemos.ex04_dic_challenge
 ```
 
 ### 2D Incremental DIC & Crack Detection (`ex06` & `ex11`)
@@ -61,7 +81,9 @@ Incremental reference updating on large rigid translations (`ex06`) and reliabil
 
 ```shell
 zig build ex06 -Doptimize=ReleaseFast
+.venv/bin/python -m felix.pydemos.ex06_incremental
 zig build ex11 -Doptimize=ReleaseFast
+.venv/bin/python -m felix.pydemos.ex11_crack_detection
 ```
 
 ### 3D Stereo Plate with a hole & 3D Strain (`ex09`)
@@ -70,6 +92,7 @@ Synchronised 11-frame stereo DIC reconstruction and 3D surface strain (`Q9`, Alm
 
 ```shell
 zig build ex09 -Doptimize=ReleaseFast
+.venv/bin/python -m felix.pydemos.ex09_stereo_platehole
 ```
 
 ### 3D Stereo DIC Challenge 1.0 (`ex10`)
@@ -78,9 +101,12 @@ Stereo 3D surface reconstruction (`2448×2048`, `subset_size=27`, `subset_step=2
 
 ```shell
 zig build ex10 -Doptimize=ReleaseFast
+.venv/bin/python -m felix.pydemos.ex10_dic_chal
 ```
 
 ## Verification and parity tests
+
+For the native image-based parity suites, run `scripts/prep_pyvale_examples.py` without `--demos-only` with the pyvale source checkout available at `../pyvale`.
 
 The Zig test suites separate fast synthetic unit tests from lifted `pyvale` parity tests. Run `test-unit` and `test-strain` in Debug or ReleaseSafe, and run the image-based parity suites in `ReleaseSafe`; see `zig build --help` for all targets.
 
@@ -90,6 +116,14 @@ The Zig test suites separate fast synthetic unit tests from lifted `pyvale` pari
 | `zig build test-parity -Doptimize=ReleaseSafe` | Lifted `pyvale` 2D DIC parity suite (18 test cases across `ICGN` and `FALM`). |
 | `zig build test-strain` | Lifted `pyvale` 2D/3D strain parity suite (30 analytical deformation/formulation cases, partial windows, rank deficiency, and thread equivalence). |
 | `zig build test-stereo -Doptimize=ReleaseSafe` | Lifted `pyvale` 3D stereo DIC parity suite (`AFFINE`, incremental, `QUAD`, in-memory `f64` across `ICGN` and `FALM`) plus end-to-end 3D DIC → 3D strain. |
+
+Run the Python API tests and all seven demo comparisons after installing the bindings and preparing the data:
+
+```shell
+.venv/bin/python -m pytest
+```
+
+Pytest builds the Zig demos in ReleaseSafe and runs both versions with one solver worker to keep reliability-guided subset traversal deterministic. It saves the Zig reference outputs in `out/`. It reuses those outputs while the source and input hash matches and all expected files are present. Set `FELIX_FORCE_ZIG_DEMOS=1` to regenerate the local demo references.
 
 ## Benchmarks
 
@@ -124,12 +158,13 @@ const felix = @import("felix");
 
 Key entry points and types exposed by `felix`:
 
-- **2D DIC**: `felix.calculate2dFiles(...)` and `felix.calculate2dImages(...)` with `felix.Config`, `felix.RoiMask`, `felix.SeedPoint`, and `felix.DicResults`.
-- **3D Stereo DIC**: `felix.calculate3dFiles(...)` and `felix.calculate3dImages(...)` with `felix.loadCalibFile(...)` and `felix.Calib`.
+- **2D DIC**: `felix.correlate2dFiles(...)` and `felix.correlate2dImages(...)` with `felix.Config`, `felix.RoiMask`, `felix.SeedPoint`, and `felix.DicResults`.
+- **3D Stereo DIC**: `felix.correlate3dFiles(...)` and `felix.correlate3dImages(...)` with `felix.loadCalibFile(...)` and `felix.Calib`.
 - **2D & 3D Strain**: `felix.calculateStrain(...)`, `felix.calculateStrain2dFromDic(...)`, and `felix.calculateStrain3dFromDic(...)` with `felix.StrainConfig`, `felix.PolyOrder`, `felix.StrainForm`, and `felix.StrainResults`.
-- **Image I/O & Filtering**: `felix.readTiff(...)` and `felix.applyGaussianFilter(...)`.
+- **Image and ROI setup**: `felix.readTiff(...)`, `felix.getPixelF64(...)`, `felix.initRectRoiMask(...)`, and `felix.loadRawRoiMask(...)`.
+- **Cleanup**: `felix.deinitImage(...)`, `felix.deinitRoiMask(...)`, `felix.deinitDicResults(...)`, and `felix.deinitStrainResults(...)`.
 
-The orchestration entry functions live in [`src/felix/zig/engine.zig`](./src/felix/zig/engine.zig) (2D & 3D DIC) and [`src/felix/zig/strain.zig`](./src/felix/zig/strain.zig) (2D & 3D strain).
+The orchestration entry functions live in [`src/felix/zig/correlate.zig`](./src/felix/zig/correlate.zig) (2D & 3D DIC) and [`src/felix/zig/strain.zig`](./src/felix/zig/strain.zig) (2D & 3D strain).
 
 ## Project Layout
 
@@ -138,11 +173,14 @@ Useful locations:
 - `src/`: Zig examples (`ex*.zig`), parity/unit tests (`test_*.zig`), benchmarks (`bench_*.zig`), and core Felix source
 - `src/felix/zig/`: core Zig DIC, stereo, and strain engine modules
 - `src/felix/zig/felix.zig`: public Zig API entry point
+- `src/felix/python/`: public Python API implementation
+- `src/felix/cython/`: Cython extension and generated C ABI declarations
+- `src/felix/pydemos/` and `src/felix/pytests/`: Python demos and parity tests
 - `src/felix/c/`: vendored PocketFFT header and thin `extern "C"` wrapper
 - `scripts/`: dataset preparation (`prep_pyvale_examples.py`) and benchmark comparison runners
 - `data/`: locally generated example and parity test datasets (git-ignored)
 - `log/`: engineering notes, performance analysis (`why_zig_is_faster.md`), and deferred feature tracking
-- `out/`: Zig example and benchmark output
+- `out/`: Zig and Python demo and benchmark output
 
 ## Provenance and Attribution
 

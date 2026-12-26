@@ -11,14 +11,14 @@ const lagomath = @import("lagomath");
 pub const PolyOrder = enum {
     q4,
     q9,
-
-    pub fn numTerms(self: PolyOrder) usize {
-        return switch (self) {
-            .q4 => 4,
-            .q9 => 9,
-        };
-    }
 };
+
+pub fn numPolynomialTerms(self: PolyOrder) usize {
+    return switch (self) {
+        .q4 => 4,
+        .q9 => 9,
+    };
+}
 
 /// Fits Q4 (N=4) or Q9 (N=9) polynomials simultaneously to (u, v, w) using
 /// Lagomath column-pivoted Householder QR on caller-provided scratch buffers.

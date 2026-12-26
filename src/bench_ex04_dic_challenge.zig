@@ -88,14 +88,14 @@ pub fn main(init: std.process.Init) !void {
     defer parsed.deinit();
     const meta = parsed.value;
 
-    var roi = try felix.RoiMask.loadRawBytes(
+    var roi = try felix.loadRawRoiMask(
         allocator,
         io,
         meta.roi_mask,
         meta.width,
         meta.height,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     const paths = [_][]const u8{ meta.ref, meta.def[0] };
     const seeds = [_]felix.SeedPoint{.{ .x = meta.seed[0], .y = meta.seed[1] }};
@@ -116,7 +116,7 @@ pub fn main(init: std.process.Init) !void {
     // Warmup run
     {
         var warm = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, conf);
-        warm.deinit(allocator);
+        felix.deinitDicResults(allocator, &warm);
     }
 
     const times_ms = try allocator.alloc(f64, runs);
@@ -128,7 +128,7 @@ pub fn main(init: std.process.Init) !void {
         var res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, conf);
         const t1 = std.Io.Clock.awake.now(io);
         num_subsets = res.num_ss;
-        res.deinit(allocator);
+        felix.deinitDicResults(allocator, &res);
 
         const elapsed_ns = t0.durationTo(t1).nanoseconds;
         times_ms[rr] = @as(f64, @floatFromInt(elapsed_ns)) / 1.0e6;

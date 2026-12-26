@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const felix = @import("felix");
+const demo = @import("demo_helpers.zig");
 
 const Meta = struct {
     width: usize,
@@ -40,14 +41,14 @@ pub fn main(init: std.process.Init) !void {
     const meta = parsed.value;
 
     const calib = try felix.loadCalibFile(allocator, io, meta.calib, ',');
-    var roi = try felix.RoiMask.loadRawBytes(
+    var roi = try felix.loadRawRoiMask(
         allocator,
         io,
         meta.roi_mask,
         meta.width,
         meta.height,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     const paths0 = try allocator.alloc([]const u8, 1 + meta.def0.len);
     defer allocator.free(paths0);
@@ -78,10 +79,10 @@ pub fn main(init: std.process.Init) !void {
             .corr_strategy = .reliability,
             .optimizer = .icgn,
             .seeds = &seeds,
-            .num_threads = 4,
+            .num_threads = try demo.demoThreads(init, 4),
         },
     );
-    defer dic_res.deinit(allocator);
+    defer felix.deinitDicResults(allocator, &dic_res);
     const t1 = std.Io.Clock.awake.now(io);
 
     var strain_res = try felix.calculateStrain3dFromDic(
@@ -93,12 +94,17 @@ pub fn main(init: std.process.Init) !void {
             .poly_order = .q9,
             .form = .almansi,
             .partial_window = 1.0,
-            .num_threads = 4,
+            .save = .{
+                .output_results = true,
+                .basepath = "out/ex09_stereo_platehole",
+            },
+            .num_threads = try demo.demoThreads(init, 4),
         },
         &.{},
     );
-    defer strain_res.deinit(allocator);
+    defer felix.deinitStrainResults(allocator, &strain_res);
     const t2 = std.Io.Clock.awake.now(io);
+    try demo.writeStereoCsv(allocator, io, "out/ex09_stereo_platehole", &dic_res);
 
     const dic_ms = @as(f64, @floatFromInt(t0.durationTo(t1).nanoseconds)) / 1e6;
     const strain_ms = @as(f64, @floatFromInt(t1.durationTo(t2).nanoseconds)) / 1e6;

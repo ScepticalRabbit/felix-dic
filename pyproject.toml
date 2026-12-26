@@ -23,6 +23,8 @@ Repository = "https://github.com/Computer-Aided-Validation-Laboratory/felix-dic"
 dev = [
   "pytest>=9.0.0",
   "pyvale",
+  "lagobind==2026.12.0",
+  "ziglang==0.17.1",
 ]
 bench = [
   "pyvale",
@@ -32,7 +34,45 @@ bench = [
 dev = [
   "pytest>=9.0.0",
   "pyvale",
+  "lagobind==2026.12.0",
+  "ziglang==0.17.1",
 ]
 bench = [
   "pyvale",
 ]
+
+[build-system]
+requires = ["setuptools>=61", "wheel", "lagobind==2026.12.0", "ziglang==0.17.1", "numpy>=2.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["felix", "felix.python", "felix.cython", "felix.pydemos", "felix.pytests"]
+
+[tool.pytest.ini_options]
+testpaths = ["src/felix/pytests"]
+
+[tool.lagobind]
+zig-abi-file = "src/felix/zig/c_felix.zig"
+header-out = "src/felix/cython/felix.h"
+pxd-out = "src/felix/cython/felix.pxd"
+header-guard = "FELIX_H"
+header-include = "felix.h"
+constant-prefix = "FELIX_"
+type-prefix = "C"
+fn-prefix = "felix_"
+zig-build-step = "python-library"
+lib-name = "c_felix"
+link-mode = "dynamic"
+optimize = "ReleaseSafe"
+strip = true
+package-lib-dir = "src/felix/cython"
+
+[[tool.lagobind.extensions]]
+name = "felix.cython._native"
+sources = ["src/felix/cython/_native.py"]
+include-dirs = ["src/felix/cython"]
+use-numpy = true

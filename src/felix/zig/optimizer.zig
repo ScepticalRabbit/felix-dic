@@ -52,7 +52,7 @@ pub const Optimizer = struct {
         threshold: f64,
         num_px: usize,
     ) !Optimizer {
-        const num_params = shape_func.numParams();
+        const num_params = config.numShapeParams(shape_func);
         const dfdx = try allocator.alloc(f64, num_px);
         errdefer allocator.free(dfdx);
         const dfdy = try allocator.alloc(f64, num_px);
@@ -291,7 +291,7 @@ pub const Optimizer = struct {
         interp_def: *const interp_mod.Interpolator,
         check_on_thresh: bool,
     ) OptResult {
-        const N = comptime SHAPE.numParams();
+        const N = comptime config.numShapeParams(SHAPE);
         const MatNN = lagomath.Mat(N, N, f64);
         const VecN = lagomath.Vec(N, f64);
 
@@ -594,7 +594,7 @@ pub const Optimizer = struct {
         interp_def: *const interp_mod.Interpolator,
         check_on_thresh: bool,
     ) OptResult {
-        const N = comptime SHAPE.numParams();
+        const N = comptime config.numShapeParams(SHAPE);
         var iter: i32 = 0;
         var ftol: f64 = 0.0;
         var xtol: f64 = 0.0;
@@ -680,7 +680,7 @@ pub const Optimizer = struct {
         costp_out: *f64,
         costpdp_out: *f64,
     ) bool {
-        const N = comptime SHAPE.numParams();
+        const N = comptime config.numShapeParams(SHAPE);
         const MatNN = lagomath.Mat(N, N, f64);
         const VecN = lagomath.Vec(N, f64);
 

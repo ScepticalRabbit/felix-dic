@@ -143,10 +143,10 @@ test "test_2d_ssd_rigid" {
     var ref_img = try felix.readTiff(allocator, meta.rigid_ref);
     const width = ref_img.width;
     const height = ref_img.height;
-    ref_img.deinit(allocator);
+    felix.deinitImage(allocator, &ref_img);
 
-    var roi = try felix.RoiMask.initRectBoundary(allocator, width, height, 5, 100, 5, 100);
-    defer roi.deinit(allocator);
+    var roi = try felix.initRectRoiMask(allocator, width, height, 5, 100, 5, 100);
+    defer felix.deinitRoiMask(allocator, &roi);
     const paths = try buildPaths(allocator, meta.rigid_ref, meta.rigid_def_small);
     defer allocator.free(paths);
 
@@ -164,7 +164,7 @@ test "test_2d_ssd_rigid" {
             .num_threads = 1,
             .seeds = &SEED,
         });
-        defer res.deinit(allocator);
+        defer felix.deinitDicResults(allocator, &res);
         try validateRigid(&res, &U_GT, 0.01);
     }
 }
@@ -177,9 +177,9 @@ test "test_2d_nssd_scaled_and_znssd_scaled_offset_rigid" {
     const meta = parsed.value;
 
     var ref_img = try felix.readTiff(allocator, meta.rigid_ref);
-    defer ref_img.deinit(allocator);
+    defer felix.deinitImage(allocator, &ref_img);
     var def_img = try felix.readTiff(allocator, meta.rigid_def_small[2]);
-    defer def_img.deinit(allocator);
+    defer felix.deinitImage(allocator, &def_img);
 
     const num_px = ref_img.width * ref_img.height;
     const scaled_u8 = try allocator.alloc(u8, num_px);
@@ -187,7 +187,7 @@ test "test_2d_nssd_scaled_and_znssd_scaled_offset_rigid" {
     for (0..num_px) |ii| {
         const px_x = ii % def_img.width;
         const px_y = ii / def_img.width;
-        const val_f: f32 = @floatCast(def_img.getPixelF64(px_x, px_y));
+        const val_f: f32 = @floatCast(felix.getPixelF64(def_img, px_x, px_y));
         scaled_u8[ii] = @intFromFloat(val_f * 0.5);
         scaled_off_u8[ii] = @intFromFloat(val_f * 0.5 + 50.0);
     }
@@ -196,15 +196,15 @@ test "test_2d_nssd_scaled_and_znssd_scaled_offset_rigid" {
         .height = def_img.height,
         .data = .{ .u8 = scaled_u8 },
     };
-    defer def_scaled.deinit(allocator);
+    defer felix.deinitImage(allocator, &def_scaled);
     var def_scaled_off = felix.Image{
         .width = def_img.width,
         .height = def_img.height,
         .data = .{ .u8 = scaled_off_u8 },
     };
-    defer def_scaled_off.deinit(allocator);
+    defer felix.deinitImage(allocator, &def_scaled_off);
 
-    var roi = try felix.RoiMask.initRectBoundary(
+    var roi = try felix.initRectRoiMask(
         allocator,
         ref_img.width,
         ref_img.height,
@@ -213,7 +213,7 @@ test "test_2d_nssd_scaled_and_znssd_scaled_offset_rigid" {
         5,
         100,
     );
-    defer roi.deinit(allocator);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     const imgs_nssd = [_]felix.Image{ ref_img, def_scaled };
     const imgs_znssd = [_]felix.Image{ ref_img, def_scaled_off };
@@ -233,7 +233,7 @@ test "test_2d_nssd_scaled_and_znssd_scaled_offset_rigid" {
             .num_threads = 1,
             .seeds = &SEED,
         });
-        defer res_nssd.deinit(allocator);
+        defer felix.deinitDicResults(allocator, &res_nssd);
         try validateRigid(&res_nssd, &gt, 0.01);
 
         var res_znssd = try felix.correlate2dImages(allocator, io, &imgs_znssd, roi.mask, .{
@@ -249,7 +249,7 @@ test "test_2d_nssd_scaled_and_znssd_scaled_offset_rigid" {
             .num_threads = 1,
             .seeds = &SEED,
         });
-        defer res_znssd.deinit(allocator);
+        defer felix.deinitDicResults(allocator, &res_znssd);
         try validateRigid(&res_znssd, &gt, 0.01);
     }
 }
@@ -264,10 +264,10 @@ test "test_2d_raster_and_rg_variants" {
     var ref_img = try felix.readTiff(allocator, meta.rigid_ref);
     const width = ref_img.width;
     const height = ref_img.height;
-    ref_img.deinit(allocator);
+    felix.deinitImage(allocator, &ref_img);
 
-    var roi = try felix.RoiMask.initRectBoundary(allocator, width, height, 5, 100, 5, 100);
-    defer roi.deinit(allocator);
+    var roi = try felix.initRectRoiMask(allocator, width, height, 5, 100, 5, 100);
+    defer felix.deinitRoiMask(allocator, &roi);
     const paths = try buildPaths(allocator, meta.rigid_ref, meta.rigid_def_small);
     defer allocator.free(paths);
 
@@ -331,7 +331,7 @@ test "test_2d_raster_and_rg_variants" {
                 .num_threads = 1,
                 .seeds = &SEED,
             });
-            defer res.deinit(allocator);
+            defer felix.deinitDicResults(allocator, &res);
             try validateRigid(&res, &U_GT, 0.01);
         }
     }
@@ -347,10 +347,10 @@ test "test_2d_large_displacements_fft_methods" {
     var ref_img = try felix.readTiff(allocator, meta.rigid_ref);
     const width = ref_img.width;
     const height = ref_img.height;
-    ref_img.deinit(allocator);
+    felix.deinitImage(allocator, &ref_img);
 
-    var roi = try felix.RoiMask.initRectBoundary(allocator, width, height, 5, 100, 5, 100);
-    defer roi.deinit(allocator);
+    var roi = try felix.initRectRoiMask(allocator, width, height, 5, 100, 5, 100);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     const paths = [_][]const u8{
         meta.rigid_ref,
@@ -372,7 +372,7 @@ test "test_2d_large_displacements_fft_methods" {
             .num_threads = 1,
             .seeds = &SEED,
         });
-        defer res.deinit(allocator);
+        defer felix.deinitDicResults(allocator, &res);
         try validateRigid(&res, &gt, 0.01);
     }
 
@@ -393,7 +393,7 @@ test "test_2d_large_displacements_fft_methods" {
                 .num_threads = 1,
                 .seeds = &SEED,
             });
-            defer res.deinit(allocator);
+            defer felix.deinitDicResults(allocator, &res);
             try validateRigid(&res, &gt, 0.01);
         }
     }
@@ -409,10 +409,10 @@ test "test_2d_hydro_rg_znssd_affine_and_quad" {
     var ref_img = try felix.readTiff(allocator, meta.hydro_ref);
     const width = ref_img.width;
     const height = ref_img.height;
-    ref_img.deinit(allocator);
+    felix.deinitImage(allocator, &ref_img);
 
-    var roi = try felix.RoiMask.initRectBoundary(allocator, width, height, 10, 10, 10, 10);
-    defer roi.deinit(allocator);
+    var roi = try felix.initRectRoiMask(allocator, width, height, 10, 10, 10, 10);
+    defer felix.deinitRoiMask(allocator, &roi);
     const paths = try buildPaths(allocator, meta.hydro_ref, meta.hydro_def);
     defer allocator.free(paths);
 
@@ -430,7 +430,7 @@ test "test_2d_hydro_rg_znssd_affine_and_quad" {
             .num_threads = 1,
             .seeds = &SEED,
         });
-        defer res_aff.deinit(allocator);
+        defer felix.deinitDicResults(allocator, &res_aff);
         try validateHydro(&res_aff, &U_GT, 0.005);
 
         var res_quad = try felix.correlate2dFiles(allocator, io, paths, roi.mask, .{
@@ -446,7 +446,7 @@ test "test_2d_hydro_rg_znssd_affine_and_quad" {
             .num_threads = 1,
             .seeds = &SEED,
         });
-        defer res_quad.deinit(allocator);
+        defer felix.deinitDicResults(allocator, &res_quad);
         try validateHydro(&res_quad, &U_GT, 0.008);
     }
 }
@@ -456,14 +456,14 @@ test "test_f32_and_f64_support_with_filter_and_fft" {
     const io = std.testing.io;
     const gt = [_]f64{1.0};
 
-    var roi = try felix.RoiMask.initRectBoundary(allocator, 400, 400, 10, 10, 10, 10);
-    defer roi.deinit(allocator);
+    var roi = try felix.initRectRoiMask(allocator, 400, 400, 10, 10, 10, 10);
+    defer felix.deinitRoiMask(allocator, &roi);
 
     // f32 images
     var ref_f32 = try makeRandomImage(f32, allocator, 400, 400, 100);
-    defer ref_f32.deinit(allocator);
+    defer felix.deinitImage(allocator, &ref_f32);
     var def_f32 = try rollImage(f32, allocator, ref_f32, 1, -1);
-    defer def_f32.deinit(allocator);
+    defer felix.deinitImage(allocator, &def_f32);
     const imgs_f32 = [_]felix.Image{ ref_f32, def_f32 };
 
     for (OPTIMIZERS) |opt_kind| {
@@ -476,15 +476,15 @@ test "test_f32_and_f64_support_with_filter_and_fft" {
             .num_threads = 1,
             .seeds = &SEED,
         });
-        defer res.deinit(allocator);
+        defer felix.deinitDicResults(allocator, &res);
         try validateRigid(&res, &gt, 0.001);
     }
 
     // f64 images with filter (BSPLINE & HERMITE) and with FFT (F32 & F64)
     var ref_f64 = try makeRandomImage(f64, allocator, 400, 400, 100);
-    defer ref_f64.deinit(allocator);
+    defer felix.deinitImage(allocator, &ref_f64);
     var def_f64 = try rollImage(f64, allocator, ref_f64, 1, -1);
-    defer def_f64.deinit(allocator);
+    defer felix.deinitImage(allocator, &def_f64);
     const imgs_f64 = [_]felix.Image{ ref_f64, def_f64 };
 
     const routines = [_]felix.InterpRoutine{ .bspline, .hermite };
@@ -502,7 +502,7 @@ test "test_f32_and_f64_support_with_filter_and_fft" {
                 .num_threads = 1,
                 .seeds = &SEED,
             });
-            defer res.deinit(allocator);
+            defer felix.deinitDicResults(allocator, &res);
             try validateRigid(&res, &gt, 0.01);
         }
     }
@@ -522,7 +522,7 @@ test "test_f32_and_f64_support_with_filter_and_fft" {
                 .num_threads = 1,
                 .seeds = &SEED,
             });
-            defer res.deinit(allocator);
+            defer felix.deinitDicResults(allocator, &res);
             try validateRigid(&res, &gt, 0.01);
         }
     }
