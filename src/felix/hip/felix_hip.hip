@@ -245,7 +245,9 @@ int uploadAndPrefilterPair(
     int px_hori,
     int px_vert,
     T** d_coeff_ref_out,
-    T** d_coeff_def_out
+    T** d_coeff_def_out,
+    double* h2d_ms_out = nullptr,
+    double* bspline_ms_out = nullptr
 ) {
     const size_t img_bytes = static_cast<size_t>(px_hori) * static_cast<size_t>(px_vert) * sizeof(T);
     const size_t padded_bytes =
@@ -264,12 +266,57 @@ int uploadAndPrefilterPair(
         return FELIX_HIP_ERR_RUNTIME;
     }
 
+    hipEvent_t ev0 = nullptr;
+    hipEvent_t ev1 = nullptr;
+    const bool do_time = (h2d_ms_out != nullptr || bspline_ms_out != nullptr);
+    if (do_time) {
+        (void)hipEventCreate(&ev0);
+        (void)hipEventCreate(&ev1);
+    }
+    auto elapsedMs = [&](double* dst) {
+        if (!do_time || dst == nullptr) return;
+        (void)hipEventRecord(ev1, 0);
+        (void)hipEventSynchronize(ev1);
+        float ms_f = 0.0f;
+        if (hipEventElapsedTime(&ms_f, ev0, ev1) == hipSuccess) {
+            *dst += static_cast<double>(ms_f);
+        }
+    };
+
     int status = FELIX_HIP_OK;
-    if (hipMemcpy(d_img, img_ref, img_bytes, hipMemcpyHostToDevice) != hipSuccess ||
-        launchBsplinePrefilter<T>(d_img, d_coeff_ref, px_hori, px_vert) != hipSuccess ||
-        hipMemcpy(d_img, img_def, img_bytes, hipMemcpyHostToDevice) != hipSuccess ||
-        launchBsplinePrefilter<T>(d_img, d_coeff_def, px_hori, px_vert) != hipSuccess) {
+    if (do_time) (void)hipEventRecord(ev0, 0);
+    if (hipMemcpy(d_img, img_ref, img_bytes, hipMemcpyHostToDevice) != hipSuccess) {
         status = FELIX_HIP_ERR_RUNTIME;
+    }
+    elapsedMs(h2d_ms_out);
+
+    if (status == FELIX_HIP_OK) {
+        if (do_time) (void)hipEventRecord(ev0, 0);
+        if (launchBsplinePrefilter<T>(d_img, d_coeff_ref, px_hori, px_vert) != hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+        elapsedMs(bspline_ms_out);
+    }
+
+    if (status == FELIX_HIP_OK) {
+        if (do_time) (void)hipEventRecord(ev0, 0);
+        if (hipMemcpy(d_img, img_def, img_bytes, hipMemcpyHostToDevice) != hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+        elapsedMs(h2d_ms_out);
+    }
+
+    if (status == FELIX_HIP_OK) {
+        if (do_time) (void)hipEventRecord(ev0, 0);
+        if (launchBsplinePrefilter<T>(d_img, d_coeff_def, px_hori, px_vert) != hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+        elapsedMs(bspline_ms_out);
+    }
+
+    if (do_time) {
+        (void)hipEventDestroy(ev1);
+        (void)hipEventDestroy(ev0);
     }
 
     (void)hipFree(d_img);
@@ -406,6 +453,18 @@ int rasterPipelineImpl(
         return FELIX_HIP_ERR_UNSUPPORTED;
     }
 
+    const double t_pipe0 = felixHostNowMs();
+    FelixHipTimings* tm = results_out->timings;
+    if (tm != nullptr) {
+        *tm = FelixHipTimings{};
+    }
+    hipEvent_t ev_s0 = nullptr;
+    hipEvent_t ev_s1 = nullptr;
+    if (tm != nullptr) {
+        (void)hipEventCreate(&ev_s0);
+        (void)hipEventCreate(&ev_s1);
+    }
+
     // 1-2. Upload images and compute B-spline coefficients on-device.
     T* d_coeff_ref = nullptr;
     T* d_coeff_def = nullptr;
@@ -415,9 +474,15 @@ int rasterPipelineImpl(
         cfg->px_hori,
         cfg->px_vert,
         &d_coeff_ref,
-        &d_coeff_def
+        &d_coeff_def,
+        tm != nullptr ? &tm->h2d_ms : nullptr,
+        tm != nullptr ? &tm->bspline_ms : nullptr
     );
     if (status != FELIX_HIP_OK) {
+        if (tm != nullptr) {
+            (void)hipEventDestroy(ev_s1);
+            (void)hipEventDestroy(ev_s0);
+        }
         return status;
     }
 
@@ -465,7 +530,9 @@ int rasterPipelineImpl(
         &d_init_u,
         &d_init_v,
         &d_coords,
-        &d_active
+        &d_active,
+        tm != nullptr ? &tm->fft_plan_ms : nullptr,
+        tm != nullptr ? &tm->fft_exec_ms : nullptr
     );
     std::free(levels);
 
@@ -508,6 +575,7 @@ int rasterPipelineImpl(
     const int raster_max_iter = (cfg->max_iter < 15) ? cfg->max_iter : 15;
 
     if (status == FELIX_HIP_OK) {
+        if (tm != nullptr) (void)hipEventRecord(ev_s0, 0);
         const size_t chunk = (cfg->gpu_chunk_size > 0)
             ? static_cast<size_t>(cfg->gpu_chunk_size)
             : num_ss;
@@ -557,11 +625,20 @@ int rasterPipelineImpl(
                 break;
             }
         }
+        if (tm != nullptr && status == FELIX_HIP_OK) {
+            (void)hipEventRecord(ev_s1, 0);
+            (void)hipEventSynchronize(ev_s1);
+            float ms_f = 0.0f;
+            if (hipEventElapsedTime(&ms_f, ev_s0, ev_s1) == hipSuccess) {
+                tm->icgn_ms = static_cast<double>(ms_f);
+            }
+        }
     }
 
     // 5. Sparse wavefront repair (.raster_repair_gpu) sized only to compacted failed subsets.
     if (status == FELIX_HIP_OK && do_repair &&
         finest_neigh_count != nullptr && finest_neigh != nullptr) {
+        if (tm != nullptr) (void)hipEventRecord(ev_s0, 0);
         uint32_t host_failed_count = 0;
         if (hipMemcpy(
                 &host_failed_count,
@@ -716,10 +793,19 @@ int rasterPipelineImpl(
             if (d_neigh) (void)hipFree(d_neigh);
             if (d_neigh_count) (void)hipFree(d_neigh_count);
         }
+        if (tm != nullptr && status == FELIX_HIP_OK) {
+            (void)hipEventRecord(ev_s1, 0);
+            (void)hipEventSynchronize(ev_s1);
+            float ms_f = 0.0f;
+            if (hipEventElapsedTime(&ms_f, ev_s0, ev_s1) == hipSuccess) {
+                tm->repair_ms = static_cast<double>(ms_f);
+            }
+        }
     }
 
     // 6. Download final results back to host memory in one shot.
     if (status == FELIX_HIP_OK) {
+        if (tm != nullptr) (void)hipEventRecord(ev_s0, 0);
         if (hipDeviceSynchronize() != hipSuccess ||
             hipMemcpy(results_out->u, d_out_u, num_ss * sizeof(T), hipMemcpyDeviceToHost) !=
                 hipSuccess ||
@@ -753,6 +839,19 @@ int rasterPipelineImpl(
                 hipSuccess) {
             status = FELIX_HIP_ERR_RUNTIME;
         }
+        if (tm != nullptr && status == FELIX_HIP_OK) {
+            (void)hipEventRecord(ev_s1, 0);
+            (void)hipEventSynchronize(ev_s1);
+            float ms_f = 0.0f;
+            if (hipEventElapsedTime(&ms_f, ev_s0, ev_s1) == hipSuccess) {
+                tm->d2h_ms = static_cast<double>(ms_f);
+            }
+        }
+    }
+    if (tm != nullptr) {
+        (void)hipEventDestroy(ev_s1);
+        (void)hipEventDestroy(ev_s0);
+        tm->total_ms = felixHostNowMs() - t_pipe0;
     }
 
     if (d_failed_count) (void)hipFree(d_failed_count);

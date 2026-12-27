@@ -74,6 +74,17 @@ typedef struct FelixHipRasterConfigF64 {
     double fft_filter_corr_power;
 } FelixHipRasterConfigF64;
 
+typedef struct FelixHipTimings {
+    double h2d_ms;
+    double bspline_ms;
+    double fft_plan_ms;
+    double fft_exec_ms;
+    double icgn_ms;
+    double repair_ms;
+    double d2h_ms;
+    double total_ms;
+} FelixHipTimings;
+
 typedef struct FelixHipResultsF32 {
     float* u;
     float* v;
@@ -84,6 +95,7 @@ typedef struct FelixHipResultsF32 {
     uint8_t* converged;
     uint8_t* valid_match;
     float* p;
+    FelixHipTimings* timings;
 } FelixHipResultsF32;
 
 typedef struct FelixHipResultsF64 {
@@ -96,6 +108,7 @@ typedef struct FelixHipResultsF64 {
     uint8_t* converged;
     uint8_t* valid_match;
     double* p;
+    FelixHipTimings* timings;
 } FelixHipResultsF64;
 
 /* Smoke tests verifying HIP runtime + hipFFT linkage for both precisions. */

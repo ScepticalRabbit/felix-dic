@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import re
 import subprocess
 from pathlib import Path
@@ -16,6 +17,7 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parent
 OUT_DIR = HERE / "out"
 TIMES_DIR = HERE / "dic_perf_times"
+GPU_PERF_DIR = REPO_ROOT / "out" / "gpu_perf"
 FELIX_EXE = HERE / "run_dicperf"
 
 SENSORS = {
@@ -24,22 +26,19 @@ SENSORS = {
 }
 
 FELIX_STRATEGIES = (
-    "raster_simd",
     "rast_rel_simd",
     "reliability_simd",
-    "raster_gpu",
     "raster_repair_gpu",
 )
 
 PYVALE_METHODS = (
-    "MULTIWINDOW",
     "MULTIWINDOW_RG",
 )
 
-# Default frame counts per resolution (8 deformed frames per case).
+# Default frame counts per resolution.
 DEFAULT_FRAMES = {
     "5MPx": 8,
-    "24MPx": 8,
+    "24MPx": 4,
 }
 
 
@@ -77,7 +76,7 @@ def run_felix_cli(
     frames: int,
     strategy: str,
     subset_size: int = 31,
-    subset_step: int = 1,
+    subset_step: int = 15,
     threads: int = 8,
     save_dir: Path | None = None,
 ) -> tuple[float, int, int]:
@@ -127,6 +126,13 @@ def run_felix_cli(
         cmd.extend(["--calib", str(calib_path)])
     if save_dir is not None:
         cmd.extend(["--save-dir", str(save_dir)])
+    if strategy in ("raster_gpu", "raster_repair_gpu"):
+        GPU_PERF_DIR.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        csv_path = (
+            GPU_PERF_DIR / f"gpu_profile_{ts}_{res_name}_{mode}_{strategy}.csv"
+        )
+        cmd.extend(["--gpu-profile-csv", str(csv_path)])
 
     proc = subprocess.run(
         cmd,
@@ -172,12 +178,15 @@ def scatter_to_image(
     vals: np.ndarray,
     shape: tuple[int, int],
 ) -> tuple[np.ndarray, tuple[int, int, int, int]]:
-    """Scatter subset values onto a cropped image bounding box."""
-    x0, x1 = int(ss_x.min()), int(ss_x.max())
-    y0, y1 = int(ss_y.min()), int(ss_y.max())
-    grid = np.full((y1 - y0 + 1, x1 - x0 + 1), np.nan, dtype=np.float64)
-    grid[ss_y - y0, ss_x - x0] = vals
-    return grid, (x0, x1, y1, y0)
+    """Map subset values onto a dense (ny, nx) subset grid."""
+    _ = shape
+    ux = np.unique(ss_x)
+    uy = np.unique(ss_y)
+    grid = np.full((uy.size, ux.size), np.nan, dtype=np.float64)
+    ix = np.searchsorted(ux, ss_x)
+    iy = np.searchsorted(uy, ss_y)
+    grid[iy, ix] = vals
+    return grid, (int(ux[0]), int(ux[-1]), int(uy[-1]), int(uy[0]))
 
 
 def plot_side_by_side_diff(

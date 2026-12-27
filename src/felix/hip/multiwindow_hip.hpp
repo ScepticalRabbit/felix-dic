@@ -8,6 +8,14 @@
 #include <hipfft/hipfft.h>
 
 #include <cmath>
+#include <time.h>
+
+static inline double felixHostNowMs() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<double>(ts.tv_sec) * 1e3 +
+        static_cast<double>(ts.tv_nsec) * 1e-6;
+}
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -658,7 +666,9 @@ int runMultiwindowOnDevice(
     T** d_finest_u_out,
     T** d_finest_v_out,
     T** d_finest_coords_out,
-    uint8_t** d_finest_active_out
+    uint8_t** d_finest_active_out,
+    double* fft_plan_ms_out = nullptr,
+    double* fft_exec_ms_out = nullptr
 ) {
     using Traits = HipFftTraits<T>;
     using Complex = typename Traits::Complex;
@@ -784,6 +794,7 @@ int runMultiwindowOnDevice(
         int dims[2] = { sa, sa };
 
         if (status == FELIX_HIP_OK) {
+            const double t_plan0 = felixHostNowMs();
             if (hipfftPlanMany(
                     &plan_r2c,
                     2,
@@ -801,25 +812,35 @@ int runMultiwindowOnDevice(
             } else {
                 has_r2c = true;
             }
-        }
-        if (status == FELIX_HIP_OK) {
-            if (hipfftPlanMany(
-                    &plan_c2r,
-                    2,
-                    dims,
-                    nullptr,
-                    1,
-                    static_cast<int>(freq_px),
-                    nullptr,
-                    1,
-                    static_cast<int>(win_px),
-                    Traits::kC2R,
-                    static_cast<int>(batch_cap)
-                ) != HIPFFT_SUCCESS) {
-                status = FELIX_HIP_ERR_FFT;
-            } else {
-                has_c2r = true;
+            if (status == FELIX_HIP_OK) {
+                if (hipfftPlanMany(
+                        &plan_c2r,
+                        2,
+                        dims,
+                        nullptr,
+                        1,
+                        static_cast<int>(freq_px),
+                        nullptr,
+                        1,
+                        static_cast<int>(win_px),
+                        Traits::kC2R,
+                        static_cast<int>(batch_cap)
+                    ) != HIPFFT_SUCCESS) {
+                    status = FELIX_HIP_ERR_FFT;
+                } else {
+                    has_c2r = true;
+                }
             }
+            if (fft_plan_ms_out != nullptr) {
+                *fft_plan_ms_out += (felixHostNowMs() - t_plan0);
+            }
+        }
+        hipEvent_t ev_fft0 = nullptr;
+        hipEvent_t ev_fft1 = nullptr;
+        if (fft_exec_ms_out != nullptr && status == FELIX_HIP_OK) {
+            (void)hipEventCreate(&ev_fft0);
+            (void)hipEventCreate(&ev_fft1);
+            (void)hipEventRecord(ev_fft0, 0);
         }
 
         const unsigned int workgroup_size = (win_px <= 256) ? 64u : 128u;
@@ -914,9 +935,23 @@ int runMultiwindowOnDevice(
                 break;
             }
         }
+        if (ev_fft0 != nullptr && ev_fft1 != nullptr) {
+            (void)hipEventRecord(ev_fft1, 0);
+            (void)hipEventSynchronize(ev_fft1);
+            float ms_f = 0.0f;
+            if (hipEventElapsedTime(&ms_f, ev_fft0, ev_fft1) == hipSuccess) {
+                *fft_exec_ms_out += static_cast<double>(ms_f);
+            }
+            (void)hipEventDestroy(ev_fft1);
+            (void)hipEventDestroy(ev_fft0);
+        }
 
+        const double t_dest0 = felixHostNowMs();
         if (has_c2r) (void)hipfftDestroy(plan_c2r);
         if (has_r2c) (void)hipfftDestroy(plan_r2c);
+        if (fft_plan_ms_out != nullptr) {
+            *fft_plan_ms_out += (felixHostNowMs() - t_dest0);
+        }
         if (d_chunk_valid) (void)hipFree(d_chunk_valid);
         if (d_chunk_pv) (void)hipFree(d_chunk_pv);
         if (d_chunk_pu) (void)hipFree(d_chunk_pu);

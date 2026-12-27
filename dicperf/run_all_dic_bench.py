@@ -13,23 +13,17 @@ from run_dic_3d_pyvale_bench import bench_3d_pyvale
 
 
 IMPL_ORDER = (
-    "pyvale_MULTIWINDOW",
     "pyvale_MULTIWINDOW_RG",
-    "felix_raster_simd",
     "felix_rast_rel_simd",
     "felix_reliability_simd",
-    "felix_raster_gpu",
     "felix_raster_repair_gpu",
 )
 
 # Nearest pyvale.dic baseline for each implementation.
 NEAREST_BASELINE = {
-    "pyvale_MULTIWINDOW": "pyvale_MULTIWINDOW",
     "pyvale_MULTIWINDOW_RG": "pyvale_MULTIWINDOW_RG",
-    "felix_raster_simd": "pyvale_MULTIWINDOW",
     "felix_rast_rel_simd": "pyvale_MULTIWINDOW_RG",
     "felix_reliability_simd": "pyvale_MULTIWINDOW_RG",
-    "felix_raster_gpu": "pyvale_MULTIWINDOW",
     "felix_raster_repair_gpu": "pyvale_MULTIWINDOW_RG",
 }
 
@@ -91,7 +85,7 @@ def main() -> None:
         "--frames-24mpx", type=int, default=DEFAULT_FRAMES["24MPx"]
     )
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--subset-step", type=int, default=1)
+    parser.add_argument("--subset-step", type=int, default=15)
     parser.add_argument("--threads", type=int, default=8)
     args = parser.parse_args()
 

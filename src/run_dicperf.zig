@@ -20,6 +20,7 @@ const CliArgs = struct {
     roi_path: []const u8 = "",
     calib_path: []const u8 = "",
     save_dir: ?[]const u8 = null,
+    gpu_profile_csv: ?[]const u8 = null,
     width: usize = 0,
     height: usize = 0,
     frames: usize = 1,
@@ -89,6 +90,11 @@ fn parseArgs(allocator: std.mem.Allocator, args: std.process.Args) !CliArgs {
             );
         } else if (std.mem.eql(u8, arg, "--save-dir")) {
             parsed.save_dir = try allocator.dupe(
+                u8,
+                iter.next() orelse return error.MissingArg,
+            );
+        } else if (std.mem.eql(u8, arg, "--gpu-profile-csv")) {
+            parsed.gpu_profile_csv = try allocator.dupe(
                 u8,
                 iter.next() orelse return error.MissingArg,
             );
@@ -298,6 +304,7 @@ pub fn main(init: std.process.Init) !void {
             .optimizer = .icgn,
             .seed_strategy = .fft_multi_win,
             .corr_strategy = cli.strategy,
+            .gpu_profile_csv = cli.gpu_profile_csv,
             .threshold = 0.9,
             .num_threads = cli.threads,
             .seeds = seeds_slice,

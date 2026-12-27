@@ -51,6 +51,8 @@ pub const RasterConfig = struct {
     fft_filter_corr_power: F,
 };
 
+pub const Timings = hip_c.FelixHipTimings;
+
 pub const RasterResults = struct {
     u: []F,
     v: []F,
@@ -61,6 +63,7 @@ pub const RasterResults = struct {
     converged: []u8,
     valid_match: []u8,
     p: []F,
+    timings: ?*Timings = null,
 };
 
 pub fn checkStatus(status: c_int) HipError!void {
@@ -258,6 +261,7 @@ pub fn runRaster(
                 .converged = results_out.converged.ptr,
                 .valid_match = results_out.valid_match.ptr,
                 .p = results_out.p.ptr,
+                .timings = results_out.timings,
             };
             if (do_repair) {
                 const nc_ptr = if (finest_neigh_count) |nc| nc.ptr else null;
@@ -299,6 +303,7 @@ pub fn runRaster(
                 .converged = results_out.converged.ptr,
                 .valid_match = results_out.valid_match.ptr,
                 .p = results_out.p.ptr,
+                .timings = results_out.timings,
             };
             if (do_repair) {
                 const nc_ptr = if (finest_neigh_count) |nc| nc.ptr else null;

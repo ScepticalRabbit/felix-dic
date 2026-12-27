@@ -160,6 +160,7 @@ pub const Config = struct {
     incremental_val: f64 = 1.0,
     fft_precision: FftPrecision = .f32,
     gpu_chunking: GpuChunking = .auto,
+    gpu_profile_csv: ?[]const u8 = null,
     image_filter_kernel: i32 = 5,
     image_filter_sigma: f64 = 1.0,
     multiwindow: MultiwindowParams = .{},

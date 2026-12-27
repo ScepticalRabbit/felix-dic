@@ -124,7 +124,7 @@ def main() -> None:
         default=list(SENSORS.keys()),
     )
     parser.add_argument("--frames", type=int, default=1)
-    parser.add_argument("--subset-step", type=int, default=1)
+    parser.add_argument("--subset-step", type=int, default=15)
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--method", default="MULTIWINDOW_RG")
     parser.add_argument("--gpu-strategy", default="raster_repair_gpu")

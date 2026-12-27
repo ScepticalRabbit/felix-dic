@@ -455,18 +455,49 @@ fn correlate2dCore(
         null;
     defer if (interp_ref_l) |*iref| iref.deinit(allocator);
 
+    const t_ref0 = std.Io.Clock.awake.now(io);
     const ref_img_f: ?[]buildconfig.F = if (is_gpu)
         try source.loadImageF(allocator, &exec, 0, conf)
     else
         null;
     defer if (ref_img_f) |buf| allocator.free(buf);
+    const host_ref_ms = @as(
+        f64,
+        @floatFromInt(t_ref0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds),
+    ) / 1e6;
+
+    var prof_buf: std.ArrayList(u8) = .empty;
+    defer prof_buf.deinit(allocator);
+    if (is_gpu and conf.gpu_profile_csv != null) {
+        try prof_buf.appendSlice(
+            allocator,
+            "frame,host_io_prep_ms,host_other_ms,host_total_ms," ++
+                "h2d_ms,d2h_ms,transfer_total_ms," ++
+                "bspline_ms,fft_plan_ms,fft_exec_ms,icgn_ms,repair_ms," ++
+                "gpu_compute_ms,gpu_alloc_sync_ms,gpu_call_total_ms," ++
+                "frame_end_to_end_ms\n",
+        );
+    }
 
     for (1..(num_def_img + 1)) |img_num| {
         if (is_gpu) {
             if (comptime buildconfig.gpu_enabled) {
+                const felix_hip = @import("felix_hip");
+                const t_fr0 = std.Io.Clock.awake.now(io);
                 const def_img_f = try source.loadImageF(allocator, &exec, img_num, conf);
                 defer allocator.free(def_img_f);
+                const t_load1 = std.Io.Clock.awake.now(io);
+                const host_load_ms = @as(
+                    f64,
+                    @floatFromInt(t_fr0.durationTo(t_load1).nanoseconds),
+                ) / 1e6 + (if (img_num == 1) host_ref_ms else 0.0);
+
                 results_def_l.reset();
+                var gpu_tm: felix_hip.Timings = std.mem.zeroes(felix_hip.Timings);
+                const tm_ptr: ?*felix_hip.Timings = if (conf.gpu_profile_csv != null)
+                    &gpu_tm
+                else
+                    null;
                 try runGpuFrame(
                     allocator,
                     ref_img_f.?,
@@ -475,8 +506,49 @@ fn correlate2dCore(
                     height,
                     &pyramid,
                     conf,
+                    tm_ptr,
                     &results_def_l,
                 );
+                if (conf.gpu_profile_csv != null) {
+                    const frame_ms = @as(
+                        f64,
+                        @floatFromInt(
+                            t_fr0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds,
+                        ),
+                    ) / 1e6 + (if (img_num == 1) host_ref_ms else 0.0);
+                    const xfer_ms = gpu_tm.h2d_ms + gpu_tm.d2h_ms;
+                    const gpu_comp_ms = gpu_tm.bspline_ms + gpu_tm.fft_plan_ms +
+                        gpu_tm.fft_exec_ms + gpu_tm.icgn_ms + gpu_tm.repair_ms;
+                    const gpu_ovh_ms = @max(0.0, gpu_tm.total_ms - xfer_ms - gpu_comp_ms);
+                    const host_other_ms = @max(0.0, frame_ms - host_load_ms - gpu_tm.total_ms);
+                    const host_tot_ms = host_load_ms + host_other_ms;
+                    var line_buf: [512]u8 = undefined;
+                    const line = try std.fmt.bufPrint(
+                        &line_buf,
+                        "{d},{d:.3},{d:.3},{d:.3},{d:.3},{d:.3},{d:.3}," ++
+                            "{d:.3},{d:.3},{d:.3},{d:.3},{d:.3},{d:.3}," ++
+                            "{d:.3},{d:.3},{d:.3}\n",
+                        .{
+                            img_num,
+                            host_load_ms,
+                            host_other_ms,
+                            host_tot_ms,
+                            gpu_tm.h2d_ms,
+                            gpu_tm.d2h_ms,
+                            xfer_ms,
+                            gpu_tm.bspline_ms,
+                            gpu_tm.fft_plan_ms,
+                            gpu_tm.fft_exec_ms,
+                            gpu_tm.icgn_ms,
+                            gpu_tm.repair_ms,
+                            gpu_comp_ms,
+                            gpu_ovh_ms,
+                            gpu_tm.total_ms,
+                            frame_ms,
+                        },
+                    );
+                    try prof_buf.appendSlice(allocator, line);
+                }
             }
         } else {
             var interp_def_l = try source.loadInterp(allocator, &exec, img_num, conf);
@@ -810,6 +882,14 @@ fn correlate2dCore(
         @floatFromInt(t_total_0.durationTo(std.Io.Clock.awake.now(io)).nanoseconds),
     ) / 1e6;
     printFooter(conf.print_level, total_ms);
+    if (is_gpu) {
+        if (conf.gpu_profile_csv) |csv_path| {
+            try std.Io.Dir.cwd().writeFile(io, .{
+                .sub_path = csv_path,
+                .data = prof_buf.items,
+            });
+        }
+    }
     return out_results;
 }
 
@@ -1522,6 +1602,7 @@ fn runGpuFrame(
     height: usize,
     pyramid: *const multiwindow_mod.MultiwindowPyramid,
     conf: config.Config,
+    timings_out: ?*anyopaque,
     results_def: *results_mod.ResultArrays,
 ) !void {
     if (comptime !buildconfig.gpu_enabled) {
@@ -1614,6 +1695,10 @@ fn runGpuFrame(
             .converged = out_conv,
             .valid_match = out_valid,
             .p = out_p,
+            .timings = if (timings_out) |ptr|
+                @as(*felix_hip.Timings, @ptrCast(@alignCast(ptr)))
+            else
+                null,
         };
 
         const oof_policy: i32 = switch (conf.out_of_frame) {

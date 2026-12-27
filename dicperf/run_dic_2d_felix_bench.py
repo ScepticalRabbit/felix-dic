@@ -76,7 +76,7 @@ def main() -> None:
         "--frames-24mpx", type=int, default=DEFAULT_FRAMES["24MPx"]
     )
     parser.add_argument("--runs", type=int, default=3)
-    parser.add_argument("--subset-step", type=int, default=1)
+    parser.add_argument("--subset-step", type=int, default=15)
     parser.add_argument("--threads", type=int, default=8)
     args = parser.parse_args()
 
