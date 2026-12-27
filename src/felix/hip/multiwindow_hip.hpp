@@ -134,7 +134,7 @@ __device__ __forceinline__ void blockReduceMaxIdx(
     __syncthreads();
 }
 
-template <typename T>
+template <typename T, typename FftT = T>
 __global__ void mwExtractAndNormKernel(
     const T* __restrict__ coeff_ref,
     const T* __restrict__ coeff_def,
@@ -152,8 +152,8 @@ __global__ void mwExtractAndNormKernel(
     size_t chunk_count,
     int ss_size,
     int search_area,
-    T* __restrict__ buf_ref,
-    T* __restrict__ buf_def,
+    FftT* __restrict__ buf_ref,
+    FftT* __restrict__ buf_def,
     T* __restrict__ chunk_prev_u,
     T* __restrict__ chunk_prev_v,
     uint8_t* __restrict__ chunk_valid
@@ -164,8 +164,8 @@ __global__ void mwExtractAndNormKernel(
     }
     const size_t ss = chunk_start + local_ss;
     const size_t win_px = static_cast<size_t>(search_area) * static_cast<size_t>(search_area);
-    T* my_ref = buf_ref + local_ss * win_px;
-    T* my_def = buf_def + local_ss * win_px;
+    FftT* my_ref = buf_ref + local_ss * win_px;
+    FftT* my_def = buf_def + local_ss * win_px;
 
     if (!active_ss[ss]) {
         for (size_t idx = threadIdx.x; idx < win_px; idx += blockDim.x) {
@@ -309,10 +309,10 @@ __global__ void mwExtractAndNormKernel(
         const int cc = static_cast<int>(idx) - rr * ss_size;
         const size_t widx =
             static_cast<size_t>(patch_start + rr) * search_area + static_cast<size_t>(patch_start + cc);
-        my_ref[widx] = (my_ref[widx] - mean_ref) * inv_std_ref;
+        my_ref[widx] = static_cast<FftT>((static_cast<T>(my_ref[widx]) - mean_ref) * inv_std_ref);
     }
     for (size_t idx = threadIdx.x; idx < win_px; idx += blockDim.x) {
-        my_def[idx] = (my_def[idx] - mean_def) * inv_std_def;
+        my_def[idx] = static_cast<FftT>((static_cast<T>(my_def[idx]) - mean_def) * inv_std_def);
     }
     if (threadIdx.x == 0) {
         chunk_valid[local_ss] = 1;
@@ -337,9 +337,9 @@ __global__ void mwConjMulKernel(
     freq_def[idx] = out;
 }
 
-template <typename T>
+template <typename T, typename FftT = T>
 __global__ void mwPeakSubpxKernel(
-    const T* __restrict__ cross_corr,
+    const FftT* __restrict__ cross_corr,
     const T* __restrict__ chunk_prev_u,
     const T* __restrict__ chunk_prev_v,
     const uint8_t* __restrict__ chunk_valid,
@@ -365,7 +365,7 @@ __global__ void mwPeakSubpxKernel(
     }
 
     const size_t win_px = static_cast<size_t>(search_area) * static_cast<size_t>(search_area);
-    const T* cc = cross_corr + local_ss * win_px;
+    const FftT* cc = cross_corr + local_ss * win_px;
 
     __shared__ T s_vals[32];
     __shared__ int s_idxs[32];
@@ -636,6 +636,53 @@ struct DeviceLevelData {
     }
 };
 
+struct FftPlanCacheEntry {
+    int sa = 0;
+    size_t batch_cap = 0;
+    bool is_f64 = false;
+    hipfftHandle plan_r2c = 0;
+    hipfftHandle plan_c2r = 0;
+};
+
+struct FftPlanCache {
+    static constexpr size_t kMaxEntries = 32;
+    FftPlanCacheEntry entries[kMaxEntries];
+    size_t count = 0;
+
+    bool find(int sa, size_t batch_cap, bool is_f64,
+              hipfftHandle* r2c_out, hipfftHandle* c2r_out) const {
+        for (size_t ii = 0; ii < count; ++ii) {
+            if (entries[ii].sa == sa &&
+                entries[ii].batch_cap == batch_cap &&
+                entries[ii].is_f64 == is_f64) {
+                *r2c_out = entries[ii].plan_r2c;
+                *c2r_out = entries[ii].plan_c2r;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool insert(int sa, size_t batch_cap, bool is_f64,
+                hipfftHandle plan_r2c, hipfftHandle plan_c2r) {
+        if (count >= kMaxEntries) {
+            return false;
+        }
+        entries[count++] = FftPlanCacheEntry{
+            sa, batch_cap, is_f64, plan_r2c, plan_c2r,
+        };
+        return true;
+    }
+
+    void clear() {
+        for (size_t ii = 0; ii < count; ++ii) {
+            (void)hipfftDestroy(entries[ii].plan_c2r);
+            (void)hipfftDestroy(entries[ii].plan_r2c);
+        }
+        count = 0;
+    }
+};
+
 template <typename T>
 struct MwLevelHostDesc {
     size_t num_ss;
@@ -651,8 +698,8 @@ struct MwLevelHostDesc {
     const int32_t* seed_idx;
 };
 
-template <typename T>
-int runMultiwindowOnDevice(
+template <typename T, typename FftT>
+int runMultiwindowOnDeviceImpl(
     const T* d_coeff_ref,
     const T* d_coeff_def,
     int px_hori,
@@ -668,9 +715,10 @@ int runMultiwindowOnDevice(
     T** d_finest_coords_out,
     uint8_t** d_finest_active_out,
     double* fft_plan_ms_out = nullptr,
-    double* fft_exec_ms_out = nullptr
+    double* fft_exec_ms_out = nullptr,
+    FftPlanCache* plan_cache = nullptr
 ) {
-    using Traits = HipFftTraits<T>;
+    using Traits = HipFftTraits<FftT>;
     using Complex = typename Traits::Complex;
 
     if (num_levels == 0 || levels == nullptr) {
@@ -759,7 +807,7 @@ int runMultiwindowOnDevice(
         const size_t freq_px = static_cast<size_t>(sa) * freq_cols;
 
         const size_t bytes_per_win =
-            2 * win_px * sizeof(T) + 2 * freq_px * sizeof(Complex);
+            2 * win_px * sizeof(FftT) + 2 * freq_px * sizeof(Complex);
         size_t max_batch = MAX_CHUNK_BYTES / (bytes_per_win > 0 ? bytes_per_win : 1);
         if (max_batch < 1) {
             max_batch = 1;
@@ -769,16 +817,16 @@ int runMultiwindowOnDevice(
         }
         const size_t batch_cap = (desc.num_ss < max_batch) ? desc.num_ss : max_batch;
 
-        T* d_buf_ref = nullptr;
-        T* d_buf_def = nullptr;
+        FftT* d_buf_ref = nullptr;
+        FftT* d_buf_def = nullptr;
         Complex* d_freq_ref = nullptr;
         Complex* d_freq_def = nullptr;
         T* d_chunk_pu = nullptr;
         T* d_chunk_pv = nullptr;
         uint8_t* d_chunk_valid = nullptr;
 
-        if (hipMalloc(&d_buf_ref, batch_cap * win_px * sizeof(T)) != hipSuccess ||
-            hipMalloc(&d_buf_def, batch_cap * win_px * sizeof(T)) != hipSuccess ||
+        if (hipMalloc(&d_buf_ref, batch_cap * win_px * sizeof(FftT)) != hipSuccess ||
+            hipMalloc(&d_buf_def, batch_cap * win_px * sizeof(FftT)) != hipSuccess ||
             hipMalloc(&d_freq_ref, batch_cap * freq_px * sizeof(Complex)) != hipSuccess ||
             hipMalloc(&d_freq_def, batch_cap * freq_px * sizeof(Complex)) != hipSuccess ||
             hipMalloc(&d_chunk_pu, batch_cap * sizeof(T)) != hipSuccess ||
@@ -791,9 +839,17 @@ int runMultiwindowOnDevice(
         hipfftHandle plan_c2r = 0;
         bool has_r2c = false;
         bool has_c2r = false;
+        bool plan_cached = false;
+        const bool is_f64 = (sizeof(FftT) == sizeof(double));
         int dims[2] = { sa, sa };
 
-        if (status == FELIX_HIP_OK) {
+        if (status == FELIX_HIP_OK && plan_cache != nullptr &&
+            plan_cache->find(sa, batch_cap, is_f64, &plan_r2c, &plan_c2r)) {
+            has_r2c = true;
+            has_c2r = true;
+            plan_cached = true;
+        }
+        if (status == FELIX_HIP_OK && !plan_cached) {
             const double t_plan0 = felixHostNowMs();
             if (hipfftPlanMany(
                     &plan_r2c,
@@ -831,16 +887,19 @@ int runMultiwindowOnDevice(
                     has_c2r = true;
                 }
             }
+            if (status == FELIX_HIP_OK && plan_cache != nullptr) {
+                plan_cached = plan_cache->insert(
+                    sa, batch_cap, is_f64, plan_r2c, plan_c2r
+                );
+            }
             if (fft_plan_ms_out != nullptr) {
                 *fft_plan_ms_out += (felixHostNowMs() - t_plan0);
             }
         }
-        hipEvent_t ev_fft0 = nullptr;
-        hipEvent_t ev_fft1 = nullptr;
+        double t_fft_exec0 = 0.0;
         if (fft_exec_ms_out != nullptr && status == FELIX_HIP_OK) {
-            (void)hipEventCreate(&ev_fft0);
-            (void)hipEventCreate(&ev_fft1);
-            (void)hipEventRecord(ev_fft0, 0);
+            (void)hipDeviceSynchronize();
+            t_fft_exec0 = felixHostNowMs();
         }
 
         const unsigned int workgroup_size = (win_px <= 256) ? 64u : 128u;
@@ -851,7 +910,7 @@ int runMultiwindowOnDevice(
             const size_t chunk_count = (remaining < batch_cap) ? remaining : batch_cap;
 
             hipLaunchKernelGGL(
-                mwExtractAndNormKernel<T>,
+                (mwExtractAndNormKernel<T, FftT>),
                 dim3(static_cast<unsigned int>(chunk_count)),
                 dim3(workgroup_size),
                 0,
@@ -914,7 +973,7 @@ int runMultiwindowOnDevice(
             }
 
             hipLaunchKernelGGL(
-                mwPeakSubpxKernel<T>,
+                (mwPeakSubpxKernel<T, FftT>),
                 dim3(static_cast<unsigned int>(chunk_count)),
                 dim3(workgroup_size),
                 0,
@@ -935,22 +994,18 @@ int runMultiwindowOnDevice(
                 break;
             }
         }
-        if (ev_fft0 != nullptr && ev_fft1 != nullptr) {
-            (void)hipEventRecord(ev_fft1, 0);
-            (void)hipEventSynchronize(ev_fft1);
-            float ms_f = 0.0f;
-            if (hipEventElapsedTime(&ms_f, ev_fft0, ev_fft1) == hipSuccess) {
-                *fft_exec_ms_out += static_cast<double>(ms_f);
-            }
-            (void)hipEventDestroy(ev_fft1);
-            (void)hipEventDestroy(ev_fft0);
+        if (fft_exec_ms_out != nullptr && status == FELIX_HIP_OK) {
+            (void)hipDeviceSynchronize();
+            *fft_exec_ms_out += (felixHostNowMs() - t_fft_exec0);
         }
 
-        const double t_dest0 = felixHostNowMs();
-        if (has_c2r) (void)hipfftDestroy(plan_c2r);
-        if (has_r2c) (void)hipfftDestroy(plan_r2c);
-        if (fft_plan_ms_out != nullptr) {
-            *fft_plan_ms_out += (felixHostNowMs() - t_dest0);
+        if (!plan_cached) {
+            const double t_dest0 = felixHostNowMs();
+            if (has_c2r) (void)hipfftDestroy(plan_c2r);
+            if (has_r2c) (void)hipfftDestroy(plan_r2c);
+            if (fft_plan_ms_out != nullptr) {
+                *fft_plan_ms_out += (felixHostNowMs() - t_dest0);
+            }
         }
         if (d_chunk_valid) (void)hipFree(d_chunk_valid);
         if (d_chunk_pv) (void)hipFree(d_chunk_pv);
@@ -1061,6 +1116,69 @@ int runMultiwindowOnDevice(
     prev_dev.d_active = nullptr;
     prev_dev.freeAll();
     return FELIX_HIP_OK;
+}
+
+template <typename T>
+int runMultiwindowOnDevice(
+    const T* d_coeff_ref,
+    const T* d_coeff_def,
+    int px_hori,
+    int px_vert,
+    const MwLevelHostDesc<T>* levels,
+    size_t num_levels,
+    bool fft_filter,
+    T fft_filter_threshold,
+    int fft_filter_radius,
+    T fft_filter_corr_power,
+    T** d_finest_u_out,
+    T** d_finest_v_out,
+    T** d_finest_coords_out,
+    uint8_t** d_finest_active_out,
+    double* fft_plan_ms_out = nullptr,
+    double* fft_exec_ms_out = nullptr,
+    FftPlanCache* plan_cache = nullptr,
+    bool fft_use_f32 = true
+) {
+    if (fft_use_f32) {
+        return runMultiwindowOnDeviceImpl<T, float>(
+            d_coeff_ref,
+            d_coeff_def,
+            px_hori,
+            px_vert,
+            levels,
+            num_levels,
+            fft_filter,
+            fft_filter_threshold,
+            fft_filter_radius,
+            fft_filter_corr_power,
+            d_finest_u_out,
+            d_finest_v_out,
+            d_finest_coords_out,
+            d_finest_active_out,
+            fft_plan_ms_out,
+            fft_exec_ms_out,
+            plan_cache
+        );
+    }
+    return runMultiwindowOnDeviceImpl<T, T>(
+        d_coeff_ref,
+        d_coeff_def,
+        px_hori,
+        px_vert,
+        levels,
+        num_levels,
+        fft_filter,
+        fft_filter_threshold,
+        fft_filter_radius,
+        fft_filter_corr_power,
+        d_finest_u_out,
+        d_finest_v_out,
+        d_finest_coords_out,
+        d_finest_active_out,
+        fft_plan_ms_out,
+        fft_exec_ms_out,
+        plan_cache
+    );
 }
 
 }  // namespace felix_hip

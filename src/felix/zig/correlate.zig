@@ -386,7 +386,8 @@ fn correlate2dCore(
     defer pyramid.deinit(allocator);
 
     const uses_pyramid = conf.corr_strategy == .fft_multi_win or
-        conf.seed_strategy == .fft_multi_win;
+        conf.seed_strategy == .fft_multi_win or
+        conf.seed_strategy == .fft_multi_win_then_prev_frame;
     var ss_grid_l: subset_mod.SubsetGrid = if (uses_pyramid) blk: {
         try pyramid.build(allocator, roi_mask, conf, width, height);
         break :blk try pyramid.back().grid.clone(allocator);
@@ -442,7 +443,8 @@ fn correlate2dCore(
             conf.optimizer != .icgn or
             conf.shape_func != .affine or
             conf.corr_crit != .znssd or
-            conf.seed_strategy != .fft_multi_win or
+            (conf.seed_strategy != .fft_multi_win and
+                conf.seed_strategy != .fft_multi_win_then_prev_frame) or
             conf.incremental_cond != .off)
         {
             return error.UnsupportedGpuConfig;
@@ -479,6 +481,20 @@ fn correlate2dCore(
         );
     }
 
+    var gpu_ws: ?*anyopaque = null;
+    if (is_gpu) {
+        if (comptime buildconfig.gpu_enabled) {
+            const felix_hip = @import("felix_hip");
+            gpu_ws = @ptrCast(try felix_hip.createWorkspace());
+        }
+    }
+    defer if (gpu_ws) |ws_ptr| {
+        if (comptime buildconfig.gpu_enabled) {
+            const felix_hip = @import("felix_hip");
+            felix_hip.destroyWorkspace(@ptrCast(@alignCast(ws_ptr)));
+        }
+    };
+
     for (1..(num_def_img + 1)) |img_num| {
         if (is_gpu) {
             if (comptime buildconfig.gpu_enabled) {
@@ -507,6 +523,7 @@ fn correlate2dCore(
                     &pyramid,
                     conf,
                     tm_ptr,
+                    gpu_ws,
                     &results_def_l,
                 );
                 if (conf.gpu_profile_csv != null) {
@@ -571,7 +588,8 @@ fn correlate2dCore(
                     conf.corr_strategy == .raster_simd or
                     conf.corr_strategy == .raster_repair or
                     conf.corr_strategy == .rast_rel_simd) and
-                    conf.seed_strategy == .fft_multi_win))
+                    (conf.seed_strategy == .fft_multi_win or
+                        conf.seed_strategy == .fft_multi_win_then_prev_frame)))
             {
                 if (shouldUpdateRef(
                     img_num,
@@ -1020,7 +1038,8 @@ fn correlate3dCore(
     defer pyramid.deinit(allocator);
 
     const uses_pyramid = conf.corr_strategy == .fft_multi_win or
-        conf.seed_strategy == .fft_multi_win;
+        conf.seed_strategy == .fft_multi_win or
+        conf.seed_strategy == .fft_multi_win_then_prev_frame;
     var ss_grid_l: subset_mod.SubsetGrid = if (uses_pyramid) blk: {
         try pyramid.build(allocator, roi_mask, conf, width, height);
         break :blk try pyramid.back().grid.clone(allocator);
@@ -1275,7 +1294,7 @@ fn correlate3dCore(
                     false,
                 );
             },
-            .fft_multi_win => {
+            .fft_multi_win, .fft_multi_win_then_prev_frame => {
                 if (do_update) {
                     results_ref_l.copyFrom(results_def_l);
                     results_ref_r.copyFrom(results_def_r);
@@ -1603,6 +1622,7 @@ fn runGpuFrame(
     pyramid: *const multiwindow_mod.MultiwindowPyramid,
     conf: config.Config,
     timings_out: ?*anyopaque,
+    workspace: ?*anyopaque,
     results_def: *results_mod.ResultArrays,
 ) !void {
     if (comptime !buildconfig.gpu_enabled) {
@@ -1699,6 +1719,10 @@ fn runGpuFrame(
                 @as(*felix_hip.Timings, @ptrCast(@alignCast(ptr)))
             else
                 null,
+            .workspace = if (workspace) |ptr|
+                @as(*felix_hip.Workspace, @ptrCast(@alignCast(ptr)))
+            else
+                null,
         };
 
         const oof_policy: i32 = switch (conf.out_of_frame) {
@@ -1716,6 +1740,8 @@ fn runGpuFrame(
             .fft_filter = pyramid.mwconf.fft_filter,
             .fft_filter_radius = pyramid.mwconf.fft_filter_radius,
             .gpu_chunk_size = if (conf.gpu_chunking == .auto) 65536 else 0,
+            .fft_use_f32 = conf.fft_precision == .f32,
+            .temporal_seeding = conf.seed_strategy == .fft_multi_win_then_prev_frame,
             .precision = @floatCast(conf.precision),
             .threshold = @floatCast(conf.threshold),
             .fft_filter_threshold = @floatCast(pyramid.mwconf.fft_filter_threshold),

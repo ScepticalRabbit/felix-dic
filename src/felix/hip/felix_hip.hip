@@ -8,7 +8,153 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <cstdlib>
+
+struct FelixHipWorkspace {
+    felix_hip::FftPlanCache plan_cache;
+
+    void* d_img = nullptr;
+    void* d_coeff_ref = nullptr;
+    void* d_coeff_def = nullptr;
+    void* h_pinned_img = nullptr;
+    size_t img_cap_bytes = 0;
+    size_t padded_cap_bytes = 0;
+    size_t pinned_cap_bytes = 0;
+
+    const void* cached_ref_ptr = nullptr;
+    int cached_ref_hori = 0;
+    int cached_ref_vert = 0;
+    size_t cached_ref_elem_size = 0;
+
+    void* d_out_u = nullptr;
+    void* d_out_v = nullptr;
+    void* d_out_cost = nullptr;
+    void* d_out_ftol = nullptr;
+    void* d_out_xtol = nullptr;
+    int32_t* d_out_iter = nullptr;
+    uint8_t* d_out_conv = nullptr;
+    uint8_t* d_out_valid = nullptr;
+    void* d_out_p = nullptr;
+    uint32_t* d_failed_list = nullptr;
+    uint32_t* d_failed_count = nullptr;
+    size_t ss_cap_count = 0;
+    size_t ss_cap_elem_size = 0;
+
+    // Temporal seeding cache (finest-level coords/active + previous frame u/v).
+    void* d_prev_u = nullptr;
+    void* d_prev_v = nullptr;
+    void* d_finest_coords = nullptr;
+    uint8_t* d_finest_active = nullptr;
+    size_t temporal_ss_count = 0;
+    size_t temporal_elem_size = 0;
+    bool has_temporal_seed = false;
+
+    void destroy() {
+        plan_cache.clear();
+        if (d_finest_active) (void)hipFree(d_finest_active);
+        if (d_finest_coords) (void)hipFree(d_finest_coords);
+        if (d_prev_v) (void)hipFree(d_prev_v);
+        if (d_prev_u) (void)hipFree(d_prev_u);
+        if (d_failed_count) (void)hipFree(d_failed_count);
+        if (d_failed_list) (void)hipFree(d_failed_list);
+        if (d_out_p) (void)hipFree(d_out_p);
+        if (d_out_valid) (void)hipFree(d_out_valid);
+        if (d_out_conv) (void)hipFree(d_out_conv);
+        if (d_out_iter) (void)hipFree(d_out_iter);
+        if (d_out_xtol) (void)hipFree(d_out_xtol);
+        if (d_out_ftol) (void)hipFree(d_out_ftol);
+        if (d_out_cost) (void)hipFree(d_out_cost);
+        if (d_out_v) (void)hipFree(d_out_v);
+        if (d_out_u) (void)hipFree(d_out_u);
+        if (h_pinned_img) (void)hipHostFree(h_pinned_img);
+        if (d_coeff_def) (void)hipFree(d_coeff_def);
+        if (d_coeff_ref) (void)hipFree(d_coeff_ref);
+        if (d_img) (void)hipFree(d_img);
+    }
+
+    int ensureImageBuffers(size_t img_bytes, size_t padded_bytes) {
+        if (img_bytes > img_cap_bytes) {
+            if (d_img) (void)hipFree(d_img);
+            d_img = nullptr;
+            if (hipMalloc(&d_img, img_bytes) != hipSuccess) {
+                img_cap_bytes = 0;
+                return FELIX_HIP_ERR_RUNTIME;
+            }
+            img_cap_bytes = img_bytes;
+        }
+        if (img_bytes > pinned_cap_bytes) {
+            if (h_pinned_img) (void)hipHostFree(h_pinned_img);
+            h_pinned_img = nullptr;
+            if (hipHostMalloc(&h_pinned_img, img_bytes, hipHostMallocDefault) != hipSuccess) {
+                pinned_cap_bytes = 0;
+                return FELIX_HIP_ERR_RUNTIME;
+            }
+            pinned_cap_bytes = img_bytes;
+        }
+        if (padded_bytes > padded_cap_bytes) {
+            if (d_coeff_ref) (void)hipFree(d_coeff_ref);
+            if (d_coeff_def) (void)hipFree(d_coeff_def);
+            d_coeff_ref = nullptr;
+            d_coeff_def = nullptr;
+            cached_ref_ptr = nullptr;
+            if (hipMalloc(&d_coeff_ref, padded_bytes) != hipSuccess ||
+                hipMalloc(&d_coeff_def, padded_bytes) != hipSuccess) {
+                padded_cap_bytes = 0;
+                return FELIX_HIP_ERR_RUNTIME;
+            }
+            padded_cap_bytes = padded_bytes;
+        }
+        return FELIX_HIP_OK;
+    }
+
+    int ensureOutputBuffers(size_t num_ss, size_t elem_size) {
+        if (num_ss <= ss_cap_count && elem_size == ss_cap_elem_size) {
+            return FELIX_HIP_OK;
+        }
+        if (d_failed_count) (void)hipFree(d_failed_count);
+        if (d_failed_list) (void)hipFree(d_failed_list);
+        if (d_out_p) (void)hipFree(d_out_p);
+        if (d_out_valid) (void)hipFree(d_out_valid);
+        if (d_out_conv) (void)hipFree(d_out_conv);
+        if (d_out_iter) (void)hipFree(d_out_iter);
+        if (d_out_xtol) (void)hipFree(d_out_xtol);
+        if (d_out_ftol) (void)hipFree(d_out_ftol);
+        if (d_out_cost) (void)hipFree(d_out_cost);
+        if (d_out_v) (void)hipFree(d_out_v);
+        if (d_out_u) (void)hipFree(d_out_u);
+        d_failed_count = nullptr;
+        d_failed_list = nullptr;
+        d_out_p = nullptr;
+        d_out_valid = nullptr;
+        d_out_conv = nullptr;
+        d_out_iter = nullptr;
+        d_out_xtol = nullptr;
+        d_out_ftol = nullptr;
+        d_out_cost = nullptr;
+        d_out_v = nullptr;
+        d_out_u = nullptr;
+        ss_cap_count = 0;
+        ss_cap_elem_size = 0;
+
+        if (hipMalloc(&d_out_u, num_ss * elem_size) != hipSuccess ||
+            hipMalloc(&d_out_v, num_ss * elem_size) != hipSuccess ||
+            hipMalloc(&d_out_cost, num_ss * elem_size) != hipSuccess ||
+            hipMalloc(&d_out_ftol, num_ss * elem_size) != hipSuccess ||
+            hipMalloc(&d_out_xtol, num_ss * elem_size) != hipSuccess ||
+            hipMalloc(&d_out_iter, num_ss * sizeof(int32_t)) != hipSuccess ||
+            hipMalloc(&d_out_conv, num_ss * sizeof(uint8_t)) != hipSuccess ||
+            hipMalloc(&d_out_valid, num_ss * sizeof(uint8_t)) != hipSuccess ||
+            hipMalloc(&d_out_p, 6 * num_ss * elem_size) != hipSuccess ||
+            hipMalloc(&d_failed_list, num_ss * sizeof(uint32_t)) != hipSuccess ||
+            hipMalloc(&d_failed_count, sizeof(uint32_t)) != hipSuccess) {
+            return FELIX_HIP_ERR_RUNTIME;
+        }
+        ss_cap_count = num_ss;
+        ss_cap_elem_size = elem_size;
+        return FELIX_HIP_OK;
+    }
+};
 
 namespace felix_hip {
 
@@ -247,7 +393,8 @@ int uploadAndPrefilterPair(
     T** d_coeff_ref_out,
     T** d_coeff_def_out,
     double* h2d_ms_out = nullptr,
-    double* bspline_ms_out = nullptr
+    double* bspline_ms_out = nullptr,
+    FelixHipWorkspace* ws = nullptr
 ) {
     const size_t img_bytes = static_cast<size_t>(px_hori) * static_cast<size_t>(px_vert) * sizeof(T);
     const size_t padded_bytes =
@@ -256,73 +403,102 @@ int uploadAndPrefilterPair(
     T* d_img = nullptr;
     T* d_coeff_ref = nullptr;
     T* d_coeff_def = nullptr;
+    bool skip_ref = false;
 
-    if (hipMalloc(&d_img, img_bytes) != hipSuccess ||
-        hipMalloc(&d_coeff_ref, padded_bytes) != hipSuccess ||
-        hipMalloc(&d_coeff_def, padded_bytes) != hipSuccess) {
-        if (d_coeff_def) (void)hipFree(d_coeff_def);
-        if (d_coeff_ref) (void)hipFree(d_coeff_ref);
-        if (d_img) (void)hipFree(d_img);
-        return FELIX_HIP_ERR_RUNTIME;
-    }
-
-    hipEvent_t ev0 = nullptr;
-    hipEvent_t ev1 = nullptr;
-    const bool do_time = (h2d_ms_out != nullptr || bspline_ms_out != nullptr);
-    if (do_time) {
-        (void)hipEventCreate(&ev0);
-        (void)hipEventCreate(&ev1);
-    }
-    auto elapsedMs = [&](double* dst) {
-        if (!do_time || dst == nullptr) return;
-        (void)hipEventRecord(ev1, 0);
-        (void)hipEventSynchronize(ev1);
-        float ms_f = 0.0f;
-        if (hipEventElapsedTime(&ms_f, ev0, ev1) == hipSuccess) {
-            *dst += static_cast<double>(ms_f);
+    if (ws != nullptr) {
+        if (ws->ensureImageBuffers(img_bytes, padded_bytes) != FELIX_HIP_OK) {
+            return FELIX_HIP_ERR_RUNTIME;
         }
-    };
+        d_img = static_cast<T*>(ws->d_img);
+        d_coeff_ref = static_cast<T*>(ws->d_coeff_ref);
+        d_coeff_def = static_cast<T*>(ws->d_coeff_def);
+        skip_ref = (ws->cached_ref_ptr == static_cast<const void*>(img_ref) &&
+                    ws->cached_ref_hori == px_hori &&
+                    ws->cached_ref_vert == px_vert &&
+                    ws->cached_ref_elem_size == sizeof(T));
+    } else {
+        if (hipMalloc(&d_img, img_bytes) != hipSuccess ||
+            hipMalloc(&d_coeff_ref, padded_bytes) != hipSuccess ||
+            hipMalloc(&d_coeff_def, padded_bytes) != hipSuccess) {
+            if (d_coeff_def) (void)hipFree(d_coeff_def);
+            if (d_coeff_ref) (void)hipFree(d_coeff_ref);
+            if (d_img) (void)hipFree(d_img);
+            return FELIX_HIP_ERR_RUNTIME;
+        }
+    }
+
+    const bool do_time = (bspline_ms_out != nullptr);
+    double t_bs0 = 0.0;
 
     int status = FELIX_HIP_OK;
-    if (do_time) (void)hipEventRecord(ev0, 0);
-    if (hipMemcpy(d_img, img_ref, img_bytes, hipMemcpyHostToDevice) != hipSuccess) {
-        status = FELIX_HIP_ERR_RUNTIME;
-    }
-    elapsedMs(h2d_ms_out);
-
-    if (status == FELIX_HIP_OK) {
-        if (do_time) (void)hipEventRecord(ev0, 0);
-        if (launchBsplinePrefilter<T>(d_img, d_coeff_ref, px_hori, px_vert) != hipSuccess) {
+    if (!skip_ref) {
+        const double t_h2d0 = felixHostNowMs();
+        const void* src_ref = img_ref;
+        if (ws != nullptr && ws->h_pinned_img != nullptr) {
+            std::memcpy(ws->h_pinned_img, img_ref, img_bytes);
+            src_ref = ws->h_pinned_img;
+        }
+        if (hipMemcpy(d_img, src_ref, img_bytes, hipMemcpyHostToDevice) != hipSuccess) {
             status = FELIX_HIP_ERR_RUNTIME;
         }
-        elapsedMs(bspline_ms_out);
+        if (h2d_ms_out != nullptr) *h2d_ms_out += (felixHostNowMs() - t_h2d0);
+
+        if (status == FELIX_HIP_OK) {
+            if (do_time) {
+                (void)hipDeviceSynchronize();
+                t_bs0 = felixHostNowMs();
+            }
+            if (launchBsplinePrefilter<T>(d_img, d_coeff_ref, px_hori, px_vert) != hipSuccess) {
+                status = FELIX_HIP_ERR_RUNTIME;
+            }
+            if (do_time && status == FELIX_HIP_OK) {
+                (void)hipDeviceSynchronize();
+                *bspline_ms_out += (felixHostNowMs() - t_bs0);
+            }
+        }
+        if (status == FELIX_HIP_OK && ws != nullptr) {
+            ws->cached_ref_ptr = static_cast<const void*>(img_ref);
+            ws->cached_ref_hori = px_hori;
+            ws->cached_ref_vert = px_vert;
+            ws->cached_ref_elem_size = sizeof(T);
+        }
     }
 
     if (status == FELIX_HIP_OK) {
-        if (do_time) (void)hipEventRecord(ev0, 0);
-        if (hipMemcpy(d_img, img_def, img_bytes, hipMemcpyHostToDevice) != hipSuccess) {
+        const double t_h2d0 = felixHostNowMs();
+        const void* src_def = img_def;
+        if (ws != nullptr && ws->h_pinned_img != nullptr) {
+            std::memcpy(ws->h_pinned_img, img_def, img_bytes);
+            src_def = ws->h_pinned_img;
+        }
+        if (hipMemcpy(d_img, src_def, img_bytes, hipMemcpyHostToDevice) != hipSuccess) {
             status = FELIX_HIP_ERR_RUNTIME;
         }
-        elapsedMs(h2d_ms_out);
+        if (h2d_ms_out != nullptr) *h2d_ms_out += (felixHostNowMs() - t_h2d0);
     }
 
     if (status == FELIX_HIP_OK) {
-        if (do_time) (void)hipEventRecord(ev0, 0);
+        if (do_time) {
+            (void)hipDeviceSynchronize();
+            t_bs0 = felixHostNowMs();
+        }
         if (launchBsplinePrefilter<T>(d_img, d_coeff_def, px_hori, px_vert) != hipSuccess) {
             status = FELIX_HIP_ERR_RUNTIME;
         }
-        elapsedMs(bspline_ms_out);
+        if (do_time && status == FELIX_HIP_OK) {
+            (void)hipDeviceSynchronize();
+            *bspline_ms_out += (felixHostNowMs() - t_bs0);
+        }
     }
 
-    if (do_time) {
-        (void)hipEventDestroy(ev1);
-        (void)hipEventDestroy(ev0);
-    }
-
-    (void)hipFree(d_img);
-    if (status != FELIX_HIP_OK) {
-        (void)hipFree(d_coeff_def);
-        (void)hipFree(d_coeff_ref);
+    if (ws == nullptr) {
+        (void)hipFree(d_img);
+        if (status != FELIX_HIP_OK) {
+            (void)hipFree(d_coeff_def);
+            (void)hipFree(d_coeff_ref);
+            return status;
+        }
+    } else if (status != FELIX_HIP_OK) {
         return status;
     }
     *d_coeff_ref_out = d_coeff_ref;
@@ -455,14 +631,9 @@ int rasterPipelineImpl(
 
     const double t_pipe0 = felixHostNowMs();
     FelixHipTimings* tm = results_out->timings;
+    FelixHipWorkspace* ws = results_out->workspace;
     if (tm != nullptr) {
         *tm = FelixHipTimings{};
-    }
-    hipEvent_t ev_s0 = nullptr;
-    hipEvent_t ev_s1 = nullptr;
-    if (tm != nullptr) {
-        (void)hipEventCreate(&ev_s0);
-        (void)hipEventCreate(&ev_s1);
     }
 
     // 1-2. Upload images and compute B-spline coefficients on-device.
@@ -476,65 +647,78 @@ int rasterPipelineImpl(
         &d_coeff_ref,
         &d_coeff_def,
         tm != nullptr ? &tm->h2d_ms : nullptr,
-        tm != nullptr ? &tm->bspline_ms : nullptr
+        tm != nullptr ? &tm->bspline_ms : nullptr,
+        ws
     );
     if (status != FELIX_HIP_OK) {
-        if (tm != nullptr) {
-            (void)hipEventDestroy(ev_s1);
-            (void)hipEventDestroy(ev_s0);
-        }
         return status;
-    }
-
-    // 3. Multiwindow hipFFT initial guess on-device.
-    MwLevelHostDesc<T>* levels = static_cast<MwLevelHostDesc<T>*>(
-        std::malloc(num_levels * sizeof(MwLevelHostDesc<T>))
-    );
-    if (levels == nullptr) {
-        (void)hipFree(d_coeff_def);
-        (void)hipFree(d_coeff_ref);
-        return FELIX_HIP_ERR_RUNTIME;
-    }
-    for (size_t ii = 0; ii < num_levels; ++ii) {
-        levels[ii] = MwLevelHostDesc<T>{
-            c_levels[ii].num_ss,
-            c_levels[ii].grid_nx,
-            c_levels[ii].grid_ny,
-            c_levels[ii].step,
-            c_levels[ii].ss_size,
-            c_levels[ii].search_area,
-            c_levels[ii].coords,
-            c_levels[ii].active_ss,
-            c_levels[ii].mask,
-            c_levels[ii].seed_count,
-            c_levels[ii].seed_idx,
-        };
     }
 
     T* d_init_u = nullptr;
     T* d_init_v = nullptr;
     T* d_coords = nullptr;
     uint8_t* d_active = nullptr;
+    bool used_temporal_seed = false;
 
-    status = runMultiwindowOnDevice<T>(
-        d_coeff_ref,
-        d_coeff_def,
-        cfg->px_hori,
-        cfg->px_vert,
-        levels,
-        num_levels,
-        cfg->fft_filter != 0,
-        cfg->fft_filter_threshold,
-        cfg->fft_filter_radius,
-        cfg->fft_filter_corr_power,
-        &d_init_u,
-        &d_init_v,
-        &d_coords,
-        &d_active,
-        tm != nullptr ? &tm->fft_plan_ms : nullptr,
-        tm != nullptr ? &tm->fft_exec_ms : nullptr
-    );
-    std::free(levels);
+    if (ws != nullptr && cfg->temporal_seeding != 0 && ws->has_temporal_seed &&
+        ws->temporal_ss_count == num_ss &&
+        ws->temporal_elem_size == sizeof(T) &&
+        ws->cached_ref_ptr == static_cast<const void*>(img_ref)) {
+        d_init_u = static_cast<T*>(ws->d_prev_u);
+        d_init_v = static_cast<T*>(ws->d_prev_v);
+        d_coords = static_cast<T*>(ws->d_finest_coords);
+        d_active = ws->d_finest_active;
+        used_temporal_seed = true;
+    } else {
+        // 3. Multiwindow hipFFT initial guess on-device.
+        MwLevelHostDesc<T>* levels = static_cast<MwLevelHostDesc<T>*>(
+            std::malloc(num_levels * sizeof(MwLevelHostDesc<T>))
+        );
+        if (levels == nullptr) {
+            if (ws == nullptr) {
+                (void)hipFree(d_coeff_def);
+                (void)hipFree(d_coeff_ref);
+            }
+            return FELIX_HIP_ERR_RUNTIME;
+        }
+        for (size_t ii = 0; ii < num_levels; ++ii) {
+            levels[ii] = MwLevelHostDesc<T>{
+                c_levels[ii].num_ss,
+                c_levels[ii].grid_nx,
+                c_levels[ii].grid_ny,
+                c_levels[ii].step,
+                c_levels[ii].ss_size,
+                c_levels[ii].search_area,
+                c_levels[ii].coords,
+                c_levels[ii].active_ss,
+                c_levels[ii].mask,
+                c_levels[ii].seed_count,
+                c_levels[ii].seed_idx,
+            };
+        }
+
+        status = runMultiwindowOnDevice<T>(
+            d_coeff_ref,
+            d_coeff_def,
+            cfg->px_hori,
+            cfg->px_vert,
+            levels,
+            num_levels,
+            cfg->fft_filter != 0,
+            cfg->fft_filter_threshold,
+            cfg->fft_filter_radius,
+            cfg->fft_filter_corr_power,
+            &d_init_u,
+            &d_init_v,
+            &d_coords,
+            &d_active,
+            tm != nullptr ? &tm->fft_plan_ms : nullptr,
+            tm != nullptr ? &tm->fft_exec_ms : nullptr,
+            ws != nullptr ? &ws->plan_cache : nullptr,
+            cfg->fft_use_f32 != 0
+        );
+        std::free(levels);
+    }
 
     // 4. Allocate device result arrays and run .raster_gpu.
     T* d_out_u = nullptr;
@@ -550,7 +734,23 @@ int rasterPipelineImpl(
     uint32_t* d_failed_count = nullptr;
 
     if (status == FELIX_HIP_OK) {
-        if (hipMalloc(&d_out_u, num_ss * sizeof(T)) != hipSuccess ||
+        if (ws != nullptr) {
+            if (ws->ensureOutputBuffers(num_ss, sizeof(T)) != FELIX_HIP_OK) {
+                status = FELIX_HIP_ERR_RUNTIME;
+            } else {
+                d_out_u = static_cast<T*>(ws->d_out_u);
+                d_out_v = static_cast<T*>(ws->d_out_v);
+                d_out_cost = static_cast<T*>(ws->d_out_cost);
+                d_out_ftol = static_cast<T*>(ws->d_out_ftol);
+                d_out_xtol = static_cast<T*>(ws->d_out_xtol);
+                d_out_iter = ws->d_out_iter;
+                d_out_conv = ws->d_out_conv;
+                d_out_valid = ws->d_out_valid;
+                d_out_p = static_cast<T*>(ws->d_out_p);
+                d_failed_list = ws->d_failed_list;
+                d_failed_count = ws->d_failed_count;
+            }
+        } else if (hipMalloc(&d_out_u, num_ss * sizeof(T)) != hipSuccess ||
             hipMalloc(&d_out_v, num_ss * sizeof(T)) != hipSuccess ||
             hipMalloc(&d_out_cost, num_ss * sizeof(T)) != hipSuccess ||
             hipMalloc(&d_out_ftol, num_ss * sizeof(T)) != hipSuccess ||
@@ -564,7 +764,11 @@ int rasterPipelineImpl(
     }
 
     if (status == FELIX_HIP_OK && do_repair) {
-        if (hipMalloc(&d_failed_list, num_ss * sizeof(uint32_t)) != hipSuccess ||
+        if (ws != nullptr) {
+            if (hipMemset(d_failed_count, 0, sizeof(uint32_t)) != hipSuccess) {
+                status = FELIX_HIP_ERR_RUNTIME;
+            }
+        } else if (hipMalloc(&d_failed_list, num_ss * sizeof(uint32_t)) != hipSuccess ||
             hipMalloc(&d_failed_count, sizeof(uint32_t)) != hipSuccess ||
             hipMemset(d_failed_count, 0, sizeof(uint32_t)) != hipSuccess) {
             status = FELIX_HIP_ERR_RUNTIME;
@@ -575,7 +779,11 @@ int rasterPipelineImpl(
     const int raster_max_iter = (cfg->max_iter < 15) ? cfg->max_iter : 15;
 
     if (status == FELIX_HIP_OK) {
-        if (tm != nullptr) (void)hipEventRecord(ev_s0, 0);
+        double t_icgn0 = 0.0;
+        if (tm != nullptr) {
+            (void)hipDeviceSynchronize();
+            t_icgn0 = felixHostNowMs();
+        }
         const size_t chunk = (cfg->gpu_chunk_size > 0)
             ? static_cast<size_t>(cfg->gpu_chunk_size)
             : num_ss;
@@ -626,19 +834,19 @@ int rasterPipelineImpl(
             }
         }
         if (tm != nullptr && status == FELIX_HIP_OK) {
-            (void)hipEventRecord(ev_s1, 0);
-            (void)hipEventSynchronize(ev_s1);
-            float ms_f = 0.0f;
-            if (hipEventElapsedTime(&ms_f, ev_s0, ev_s1) == hipSuccess) {
-                tm->icgn_ms = static_cast<double>(ms_f);
-            }
+            (void)hipDeviceSynchronize();
+            tm->icgn_ms = felixHostNowMs() - t_icgn0;
         }
     }
 
     // 5. Sparse wavefront repair (.raster_repair_gpu) sized only to compacted failed subsets.
     if (status == FELIX_HIP_OK && do_repair &&
         finest_neigh_count != nullptr && finest_neigh != nullptr) {
-        if (tm != nullptr) (void)hipEventRecord(ev_s0, 0);
+        double t_rep0 = 0.0;
+        if (tm != nullptr) {
+            (void)hipDeviceSynchronize();
+            t_rep0 = felixHostNowMs();
+        }
         uint32_t host_failed_count = 0;
         if (hipMemcpy(
                 &host_failed_count,
@@ -794,18 +1002,14 @@ int rasterPipelineImpl(
             if (d_neigh_count) (void)hipFree(d_neigh_count);
         }
         if (tm != nullptr && status == FELIX_HIP_OK) {
-            (void)hipEventRecord(ev_s1, 0);
-            (void)hipEventSynchronize(ev_s1);
-            float ms_f = 0.0f;
-            if (hipEventElapsedTime(&ms_f, ev_s0, ev_s1) == hipSuccess) {
-                tm->repair_ms = static_cast<double>(ms_f);
-            }
+            (void)hipDeviceSynchronize();
+            tm->repair_ms = felixHostNowMs() - t_rep0;
         }
     }
 
     // 6. Download final results back to host memory in one shot.
     if (status == FELIX_HIP_OK) {
-        if (tm != nullptr) (void)hipEventRecord(ev_s0, 0);
+        const double t_d2h0 = felixHostNowMs();
         if (hipDeviceSynchronize() != hipSuccess ||
             hipMemcpy(results_out->u, d_out_u, num_ss * sizeof(T), hipMemcpyDeviceToHost) !=
                 hipSuccess ||
@@ -840,37 +1044,248 @@ int rasterPipelineImpl(
             status = FELIX_HIP_ERR_RUNTIME;
         }
         if (tm != nullptr && status == FELIX_HIP_OK) {
-            (void)hipEventRecord(ev_s1, 0);
-            (void)hipEventSynchronize(ev_s1);
-            float ms_f = 0.0f;
-            if (hipEventElapsedTime(&ms_f, ev_s0, ev_s1) == hipSuccess) {
-                tm->d2h_ms = static_cast<double>(ms_f);
-            }
+            tm->d2h_ms = felixHostNowMs() - t_d2h0;
         }
     }
     if (tm != nullptr) {
-        (void)hipEventDestroy(ev_s1);
-        (void)hipEventDestroy(ev_s0);
         tm->total_ms = felixHostNowMs() - t_pipe0;
     }
 
-    if (d_failed_count) (void)hipFree(d_failed_count);
-    if (d_failed_list) (void)hipFree(d_failed_list);
-    if (d_out_p) (void)hipFree(d_out_p);
-    if (d_out_valid) (void)hipFree(d_out_valid);
-    if (d_out_conv) (void)hipFree(d_out_conv);
-    if (d_out_iter) (void)hipFree(d_out_iter);
-    if (d_out_xtol) (void)hipFree(d_out_xtol);
-    if (d_out_ftol) (void)hipFree(d_out_ftol);
-    if (d_out_cost) (void)hipFree(d_out_cost);
-    if (d_out_v) (void)hipFree(d_out_v);
-    if (d_out_u) (void)hipFree(d_out_u);
-    if (d_active) (void)hipFree(d_active);
-    if (d_coords) (void)hipFree(d_coords);
-    if (d_init_v) (void)hipFree(d_init_v);
-    if (d_init_u) (void)hipFree(d_init_u);
-    (void)hipFree(d_coeff_def);
-    (void)hipFree(d_coeff_ref);
+    // Save converged u/v and finest coords/active in workspace for temporal seeding.
+    if (status == FELIX_HIP_OK && ws != nullptr && cfg->temporal_seeding != 0) {
+        if (!used_temporal_seed) {
+            if (ws->d_finest_active) (void)hipFree(ws->d_finest_active);
+            if (ws->d_finest_coords) (void)hipFree(ws->d_finest_coords);
+            if (ws->d_prev_v) (void)hipFree(ws->d_prev_v);
+            if (ws->d_prev_u) (void)hipFree(ws->d_prev_u);
+            ws->d_prev_u = d_init_u;
+            ws->d_prev_v = d_init_v;
+            ws->d_finest_coords = d_coords;
+            ws->d_finest_active = d_active;
+            ws->temporal_ss_count = num_ss;
+            ws->temporal_elem_size = sizeof(T);
+            ws->has_temporal_seed = true;
+            d_init_u = nullptr;
+            d_init_v = nullptr;
+            d_coords = nullptr;
+            d_active = nullptr;
+        }
+        (void)hipMemcpy(
+            ws->d_prev_u,
+            d_out_u,
+            num_ss * sizeof(T),
+            hipMemcpyDeviceToDevice
+        );
+        (void)hipMemcpy(
+            ws->d_prev_v,
+            d_out_v,
+            num_ss * sizeof(T),
+            hipMemcpyDeviceToDevice
+        );
+    }
+
+    if (ws == nullptr) {
+        if (d_failed_count) (void)hipFree(d_failed_count);
+        if (d_failed_list) (void)hipFree(d_failed_list);
+        if (d_out_p) (void)hipFree(d_out_p);
+        if (d_out_valid) (void)hipFree(d_out_valid);
+        if (d_out_conv) (void)hipFree(d_out_conv);
+        if (d_out_iter) (void)hipFree(d_out_iter);
+        if (d_out_xtol) (void)hipFree(d_out_xtol);
+        if (d_out_ftol) (void)hipFree(d_out_ftol);
+        if (d_out_cost) (void)hipFree(d_out_cost);
+        if (d_out_v) (void)hipFree(d_out_v);
+        if (d_out_u) (void)hipFree(d_out_u);
+    }
+    if (!used_temporal_seed) {
+        if (d_active) (void)hipFree(d_active);
+        if (d_coords) (void)hipFree(d_coords);
+        if (d_init_v) (void)hipFree(d_init_v);
+        if (d_init_u) (void)hipFree(d_init_u);
+    }
+    if (ws == nullptr) {
+        (void)hipFree(d_coeff_def);
+        (void)hipFree(d_coeff_ref);
+    }
+    return status;
+}
+
+template <typename T>
+int rasterPipelineMixedF32Impl(
+    const double* img_ref,
+    const double* img_def,
+    const FelixHipRasterConfigF64* cfg,
+    const FelixHipMwLevelF64* c_levels,
+    size_t num_levels,
+    bool do_repair,
+    const uint8_t* finest_neigh_count,
+    const int32_t* finest_neigh,
+    FelixHipResultsF64* results_out
+) {
+    if (img_ref == nullptr || img_def == nullptr || cfg == nullptr ||
+        c_levels == nullptr || num_levels == 0 || results_out == nullptr) {
+        return FELIX_HIP_ERR_INVALID_ARG;
+    }
+    const size_t num_px =
+        static_cast<size_t>(cfg->px_hori) * static_cast<size_t>(cfg->px_vert);
+    const size_t num_ss = c_levels[num_levels - 1].num_ss;
+    if (num_ss == 0) {
+        return FELIX_HIP_OK;
+    }
+
+    float* ref_f32 = static_cast<float*>(std::malloc(num_px * sizeof(float)));
+    float* def_f32 = static_cast<float*>(std::malloc(num_px * sizeof(float)));
+    if (ref_f32 == nullptr || def_f32 == nullptr) {
+        std::free(def_f32);
+        std::free(ref_f32);
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+    // Only convert ref_f32 if not already cached in workspace.
+    FelixHipWorkspace* ws = results_out->workspace;
+    const bool ref_cached = (ws != nullptr &&
+        ws->cached_ref_ptr == static_cast<const void*>(img_ref) &&
+        ws->cached_ref_hori == cfg->px_hori &&
+        ws->cached_ref_vert == cfg->px_vert &&
+        ws->cached_ref_elem_size == sizeof(float));
+    if (!ref_cached) {
+        for (size_t ii = 0; ii < num_px; ++ii) {
+            ref_f32[ii] = static_cast<float>(img_ref[ii]);
+        }
+    }
+    for (size_t ii = 0; ii < num_px; ++ii) {
+        def_f32[ii] = static_cast<float>(img_def[ii]);
+    }
+
+    FelixHipRasterConfigF32 cfg32{};
+    cfg32.px_hori = cfg->px_hori;
+    cfg32.px_vert = cfg->px_vert;
+    cfg32.ss_size = cfg->ss_size;
+    cfg32.max_iter = cfg->max_iter;
+    cfg32.out_of_frame_policy = cfg->out_of_frame_policy;
+    cfg32.fft_filter = cfg->fft_filter;
+    cfg32.fft_filter_radius = cfg->fft_filter_radius;
+    cfg32.gpu_chunk_size = cfg->gpu_chunk_size;
+    cfg32.fft_use_f32 = 1;
+    cfg32.temporal_seeding = cfg->temporal_seeding;
+    cfg32.precision = static_cast<float>(cfg->precision);
+    cfg32.threshold = static_cast<float>(cfg->threshold);
+    cfg32.fft_filter_threshold = static_cast<float>(cfg->fft_filter_threshold);
+    cfg32.fft_filter_corr_power = static_cast<float>(cfg->fft_filter_corr_power);
+
+    FelixHipMwLevelF32* lvls32 = static_cast<FelixHipMwLevelF32*>(
+        std::malloc(num_levels * sizeof(FelixHipMwLevelF32))
+    );
+    float** coord_bufs = static_cast<float**>(
+        std::calloc(num_levels, sizeof(float*))
+    );
+    float* out_u = static_cast<float*>(std::malloc(num_ss * sizeof(float)));
+    float* out_v = static_cast<float*>(std::malloc(num_ss * sizeof(float)));
+    float* out_cost = static_cast<float*>(std::malloc(num_ss * sizeof(float)));
+    float* out_ftol = static_cast<float*>(std::malloc(num_ss * sizeof(float)));
+    float* out_xtol = static_cast<float*>(std::malloc(num_ss * sizeof(float)));
+    float* out_p = static_cast<float*>(std::malloc(6 * num_ss * sizeof(float)));
+
+    int status = FELIX_HIP_OK;
+    if (!lvls32 || !coord_bufs || !out_u || !out_v || !out_cost ||
+        !out_ftol || !out_xtol || !out_p) {
+        status = FELIX_HIP_ERR_RUNTIME;
+    }
+
+    const bool skip_coords = ref_cached && (cfg->temporal_seeding != 0);
+    if (status == FELIX_HIP_OK) {
+        for (size_t ii = 0; ii < num_levels; ++ii) {
+            const size_t nc = 2 * c_levels[ii].num_ss;
+            if (!skip_coords) {
+                coord_bufs[ii] = static_cast<float*>(std::malloc(nc * sizeof(float)));
+                if (!coord_bufs[ii]) {
+                    status = FELIX_HIP_ERR_RUNTIME;
+                    break;
+                }
+                for (size_t kk = 0; kk < nc; ++kk) {
+                    coord_bufs[ii][kk] = static_cast<float>(c_levels[ii].coords[kk]);
+                }
+            }
+            lvls32[ii] = FelixHipMwLevelF32{
+                c_levels[ii].num_ss,
+                c_levels[ii].grid_nx,
+                c_levels[ii].grid_ny,
+                c_levels[ii].step,
+                c_levels[ii].ss_size,
+                c_levels[ii].search_area,
+                coord_bufs[ii],
+                c_levels[ii].active_ss,
+                c_levels[ii].mask,
+                c_levels[ii].seed_count,
+                c_levels[ii].seed_idx,
+            };
+        }
+    }
+
+    if (status == FELIX_HIP_OK) {
+        // Keep workspace ref cache keyed on the caller's img_ref pointer.
+        const void* saved_ref = (ws != nullptr) ? ws->cached_ref_ptr : nullptr;
+        if (ws != nullptr && ref_cached) {
+            ws->cached_ref_ptr = static_cast<const void*>(ref_f32);
+        }
+        FelixHipResultsF32 res32{
+            out_u,
+            out_v,
+            out_cost,
+            out_ftol,
+            out_xtol,
+            results_out->iter,
+            results_out->converged,
+            results_out->valid_match,
+            out_p,
+            results_out->timings,
+            ws,
+        };
+        status = rasterPipelineImpl<float>(
+            ref_f32,
+            def_f32,
+            &cfg32,
+            lvls32,
+            num_levels,
+            do_repair,
+            finest_neigh_count,
+            finest_neigh,
+            &res32
+        );
+        if (ws != nullptr && status == FELIX_HIP_OK) {
+            ws->cached_ref_ptr = static_cast<const void*>(img_ref);
+        } else if (ws != nullptr) {
+            ws->cached_ref_ptr = saved_ref;
+        }
+    }
+
+    if (status == FELIX_HIP_OK) {
+        for (size_t ii = 0; ii < num_ss; ++ii) {
+            results_out->u[ii] = static_cast<double>(out_u[ii]);
+            results_out->v[ii] = static_cast<double>(out_v[ii]);
+            results_out->cost[ii] = static_cast<double>(out_cost[ii]);
+            results_out->ftol[ii] = static_cast<double>(out_ftol[ii]);
+            results_out->xtol[ii] = static_cast<double>(out_xtol[ii]);
+        }
+        for (size_t ii = 0; ii < 6 * num_ss; ++ii) {
+            results_out->p[ii] = static_cast<double>(out_p[ii]);
+        }
+    }
+
+    std::free(out_p);
+    std::free(out_xtol);
+    std::free(out_ftol);
+    std::free(out_cost);
+    std::free(out_v);
+    std::free(out_u);
+    if (coord_bufs) {
+        for (size_t ii = 0; ii < num_levels; ++ii) {
+            std::free(coord_bufs[ii]);
+        }
+        std::free(coord_bufs);
+    }
+    std::free(lvls32);
+    std::free(def_f32);
+    std::free(ref_f32);
     return status;
 }
 
@@ -1001,6 +1416,19 @@ int felix_hip_raster_f64(
     size_t num_levels,
     FelixHipResultsF64* results_out
 ) {
+    if (cfg != nullptr && cfg->fft_use_f32 != 0) {
+        return felix_hip::rasterPipelineMixedF32Impl<float>(
+            img_ref,
+            img_def,
+            cfg,
+            levels,
+            num_levels,
+            false,
+            nullptr,
+            nullptr,
+            results_out
+        );
+    }
     return felix_hip::rasterPipelineImpl<double>(
         img_ref,
         img_def,
@@ -1047,6 +1475,19 @@ int felix_hip_raster_repair_f64(
     const int32_t* finest_neigh,
     FelixHipResultsF64* results_out
 ) {
+    if (cfg != nullptr && cfg->fft_use_f32 != 0) {
+        return felix_hip::rasterPipelineMixedF32Impl<float>(
+            img_ref,
+            img_def,
+            cfg,
+            levels,
+            num_levels,
+            true,
+            finest_neigh_count,
+            finest_neigh,
+            results_out
+        );
+    }
     return felix_hip::rasterPipelineImpl<double>(
         img_ref,
         img_def,
@@ -1058,6 +1499,17 @@ int felix_hip_raster_repair_f64(
         finest_neigh,
         results_out
     );
+}
+
+FelixHipWorkspace* felix_hip_workspace_create(void) {
+    return new (std::nothrow) FelixHipWorkspace();
+}
+
+void felix_hip_workspace_destroy(FelixHipWorkspace* ws) {
+    if (ws != nullptr) {
+        ws->destroy();
+        delete ws;
+    }
 }
 
 }  // extern "C"

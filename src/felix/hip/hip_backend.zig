@@ -45,6 +45,8 @@ pub const RasterConfig = struct {
     fft_filter: bool,
     fft_filter_radius: i32,
     gpu_chunk_size: i32 = 65536,
+    fft_use_f32: bool = true,
+    temporal_seeding: bool = false,
     precision: F,
     threshold: F,
     fft_filter_threshold: F,
@@ -52,6 +54,15 @@ pub const RasterConfig = struct {
 };
 
 pub const Timings = hip_c.FelixHipTimings;
+pub const Workspace = hip_c.FelixHipWorkspace;
+
+pub fn createWorkspace() HipError!*Workspace {
+    return hip_c.felix_hip_workspace_create() orelse error.HipRuntimeError;
+}
+
+pub fn destroyWorkspace(ws: *Workspace) void {
+    hip_c.felix_hip_workspace_destroy(ws);
+}
 
 pub const RasterResults = struct {
     u: []F,
@@ -64,6 +75,7 @@ pub const RasterResults = struct {
     valid_match: []u8,
     p: []F,
     timings: ?*Timings = null,
+    workspace: ?*Workspace = null,
 };
 
 pub fn checkStatus(status: c_int) HipError!void {
@@ -170,6 +182,8 @@ fn toCConfig(comptime CCfgT: type, cfg: RasterConfig) CCfgT {
         .fft_filter = if (cfg.fft_filter) 1 else 0,
         .fft_filter_radius = cfg.fft_filter_radius,
         .gpu_chunk_size = cfg.gpu_chunk_size,
+        .fft_use_f32 = if (cfg.fft_use_f32) 1 else 0,
+        .temporal_seeding = if (cfg.temporal_seeding) 1 else 0,
         .precision = cfg.precision,
         .threshold = cfg.threshold,
         .fft_filter_threshold = cfg.fft_filter_threshold,
@@ -262,6 +276,7 @@ pub fn runRaster(
                 .valid_match = results_out.valid_match.ptr,
                 .p = results_out.p.ptr,
                 .timings = results_out.timings,
+                .workspace = results_out.workspace,
             };
             if (do_repair) {
                 const nc_ptr = if (finest_neigh_count) |nc| nc.ptr else null;
@@ -304,6 +319,7 @@ pub fn runRaster(
                 .valid_match = results_out.valid_match.ptr,
                 .p = results_out.p.ptr,
                 .timings = results_out.timings,
+                .workspace = results_out.workspace,
             };
             if (do_repair) {
                 const nc_ptr = if (finest_neigh_count) |nc| nc.ptr else null;

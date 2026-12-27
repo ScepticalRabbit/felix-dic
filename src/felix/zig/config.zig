@@ -40,6 +40,7 @@ pub const InterpRoutine = enum {
 pub const SeedStrategy = enum {
     fft_single_win,
     fft_multi_win,
+    fft_multi_win_then_prev_frame,
 };
 
 pub const StereoSeedStrategy = enum {

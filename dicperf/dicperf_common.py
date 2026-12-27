@@ -139,8 +139,12 @@ def run_felix_cli(
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
-        check=True,
     )
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"run_dicperf failed (rc={proc.returncode}):\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
     combined = proc.stdout + "\n" + proc.stderr
     match = re.search(
         r"RESULT\s+mode=\S+\s+strategy=\S+\s+frames=\d+\s+"

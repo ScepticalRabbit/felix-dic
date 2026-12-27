@@ -53,6 +53,8 @@ typedef struct FelixHipRasterConfigF32 {
     int32_t fft_filter;
     int32_t fft_filter_radius;
     int32_t gpu_chunk_size;
+    int32_t fft_use_f32;
+    int32_t temporal_seeding;
     float precision;
     float threshold;
     float fft_filter_threshold;
@@ -68,11 +70,18 @@ typedef struct FelixHipRasterConfigF64 {
     int32_t fft_filter;
     int32_t fft_filter_radius;
     int32_t gpu_chunk_size;
+    int32_t fft_use_f32;
+    int32_t temporal_seeding;
     double precision;
     double threshold;
     double fft_filter_threshold;
     double fft_filter_corr_power;
 } FelixHipRasterConfigF64;
+
+typedef struct FelixHipWorkspace FelixHipWorkspace;
+
+FelixHipWorkspace* felix_hip_workspace_create(void);
+void felix_hip_workspace_destroy(FelixHipWorkspace* ws);
 
 typedef struct FelixHipTimings {
     double h2d_ms;
@@ -96,6 +105,7 @@ typedef struct FelixHipResultsF32 {
     uint8_t* valid_match;
     float* p;
     FelixHipTimings* timings;
+    FelixHipWorkspace* workspace;
 } FelixHipResultsF32;
 
 typedef struct FelixHipResultsF64 {
@@ -109,6 +119,7 @@ typedef struct FelixHipResultsF64 {
     uint8_t* valid_match;
     double* p;
     FelixHipTimings* timings;
+    FelixHipWorkspace* workspace;
 } FelixHipResultsF64;
 
 /* Smoke tests verifying HIP runtime + hipFFT linkage for both precisions. */
