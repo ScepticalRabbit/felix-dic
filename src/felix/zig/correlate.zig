@@ -1630,6 +1630,7 @@ fn runGpuFrame(
             .out_of_frame_policy = oof_policy,
             .fft_filter = pyramid.mwconf.fft_filter,
             .fft_filter_radius = pyramid.mwconf.fft_filter_radius,
+            .gpu_chunk_size = if (conf.gpu_chunking == .auto) 65536 else 0,
             .precision = @floatCast(conf.precision),
             .threshold = @floatCast(conf.threshold),
             .fft_filter_threshold = @floatCast(pyramid.mwconf.fft_filter_threshold),

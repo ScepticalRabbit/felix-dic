@@ -508,40 +508,54 @@ int rasterPipelineImpl(
     const int raster_max_iter = (cfg->max_iter < 15) ? cfg->max_iter : 15;
 
     if (status == FELIX_HIP_OK) {
-        hipLaunchKernelGGL(
-            rasterIcgnKernel<T>,
-            dim3(static_cast<unsigned int>(num_ss)),
-            dim3(wg_size),
-            shared_bytes,
-            0,
-            d_coeff_ref,
-            d_coeff_def,
-            cfg->px_hori,
-            cfg->px_vert,
-            d_coords,
-            d_active,
-            d_init_u,
-            d_init_v,
-            num_ss,
-            cfg->ss_size,
-            raster_max_iter,
-            cfg->precision,
-            cfg->threshold,
-            cfg->out_of_frame_policy,
-            d_out_u,
-            d_out_v,
-            d_out_cost,
-            d_out_ftol,
-            d_out_xtol,
-            d_out_iter,
-            d_out_conv,
-            d_out_valid,
-            d_out_p,
-            d_failed_list,
-            d_failed_count
-        );
-        if (hipGetLastError() != hipSuccess) {
-            status = FELIX_HIP_ERR_RUNTIME;
+        const size_t chunk = (cfg->gpu_chunk_size > 0)
+            ? static_cast<size_t>(cfg->gpu_chunk_size)
+            : num_ss;
+        for (size_t offset = 0; offset < num_ss; offset += chunk) {
+            const size_t batch = (offset + chunk < num_ss)
+                ? chunk
+                : (num_ss - offset);
+            hipLaunchKernelGGL(
+                rasterIcgnKernel<T>,
+                dim3(static_cast<unsigned int>(batch)),
+                dim3(wg_size),
+                shared_bytes,
+                0,
+                d_coeff_ref,
+                d_coeff_def,
+                cfg->px_hori,
+                cfg->px_vert,
+                d_coords,
+                d_active,
+                d_init_u,
+                d_init_v,
+                offset,
+                num_ss,
+                cfg->ss_size,
+                raster_max_iter,
+                cfg->precision,
+                cfg->threshold,
+                cfg->out_of_frame_policy,
+                d_out_u,
+                d_out_v,
+                d_out_cost,
+                d_out_ftol,
+                d_out_xtol,
+                d_out_iter,
+                d_out_conv,
+                d_out_valid,
+                d_out_p,
+                d_failed_list,
+                d_failed_count
+            );
+            if (hipGetLastError() != hipSuccess) {
+                status = FELIX_HIP_ERR_RUNTIME;
+                break;
+            }
+            if (chunk < num_ss && hipStreamSynchronize(0) != hipSuccess) {
+                status = FELIX_HIP_ERR_RUNTIME;
+                break;
+            }
         }
     }
 

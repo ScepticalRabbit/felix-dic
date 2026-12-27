@@ -612,6 +612,7 @@ __global__ void rasterIcgnKernel(
     const uint8_t* __restrict__ active_ss,
     const T* __restrict__ init_u_arr,
     const T* __restrict__ init_v_arr,
+    size_t ss_offset,
     size_t num_ss,
     int ss_size,
     int max_iter,
@@ -630,7 +631,7 @@ __global__ void rasterIcgnKernel(
     uint32_t* __restrict__ failed_list,
     uint32_t* __restrict__ failed_count
 ) {
-    const size_t ss = static_cast<size_t>(blockIdx.x);
+    const size_t ss = ss_offset + static_cast<size_t>(blockIdx.x);
     if (ss >= num_ss) {
         return;
     }

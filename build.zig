@@ -328,6 +328,12 @@ pub fn build(b: *std.Build) void {
             .description = "Run dicstress raster vs reliability comparison",
             .source_path = "src/run_dicstress.zig",
         },
+        .{
+            .step_name = "dicperf",
+            .exe_name = "run_dicperf",
+            .description = "Run dicperf CPU vs GPU DIC benchmark runner",
+            .source_path = "src/run_dicperf.zig",
+        },
     };
 
     const demos = b.step("run-all-demos", "Run all Felix demos");

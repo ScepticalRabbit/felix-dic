@@ -52,6 +52,7 @@ typedef struct FelixHipRasterConfigF32 {
     int32_t out_of_frame_policy;
     int32_t fft_filter;
     int32_t fft_filter_radius;
+    int32_t gpu_chunk_size;
     float precision;
     float threshold;
     float fft_filter_threshold;
@@ -66,6 +67,7 @@ typedef struct FelixHipRasterConfigF64 {
     int32_t out_of_frame_policy;
     int32_t fft_filter;
     int32_t fft_filter_radius;
+    int32_t gpu_chunk_size;
     double precision;
     double threshold;
     double fft_filter_threshold;

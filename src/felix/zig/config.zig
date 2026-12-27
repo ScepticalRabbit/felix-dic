@@ -61,6 +61,11 @@ pub const CorrStrategy = enum {
     fft_multi_win,
 };
 
+pub const GpuChunking = enum {
+    auto,
+    off,
+};
+
 pub const OutOfFramePolicy = enum {
     none,
     skip_centre,
@@ -154,6 +159,7 @@ pub const Config = struct {
     incremental_cond: IncrementalCond = .off,
     incremental_val: f64 = 1.0,
     fft_precision: FftPrecision = .f32,
+    gpu_chunking: GpuChunking = .auto,
     image_filter_kernel: i32 = 5,
     image_filter_sigma: f64 = 1.0,
     multiwindow: MultiwindowParams = .{},
