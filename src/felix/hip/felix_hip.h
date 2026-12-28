@@ -55,10 +55,16 @@ typedef struct FelixHipRasterConfigF32 {
     int32_t gpu_chunk_size;
     int32_t fft_use_f32;
     int32_t temporal_seeding;
+    int32_t image_filter_kernel;
+    int32_t interp_routine;
+    int32_t corr_crit;
+    int32_t shape_func;
+    int32_t optimizer;
     float precision;
     float threshold;
     float fft_filter_threshold;
     float fft_filter_corr_power;
+    float image_filter_sigma;
 } FelixHipRasterConfigF32;
 
 typedef struct FelixHipRasterConfigF64 {
@@ -72,10 +78,16 @@ typedef struct FelixHipRasterConfigF64 {
     int32_t gpu_chunk_size;
     int32_t fft_use_f32;
     int32_t temporal_seeding;
+    int32_t image_filter_kernel;
+    int32_t interp_routine;
+    int32_t corr_crit;
+    int32_t shape_func;
+    int32_t optimizer;
     double precision;
     double threshold;
     double fft_filter_threshold;
     double fft_filter_corr_power;
+    double image_filter_sigma;
 } FelixHipRasterConfigF64;
 
 typedef struct FelixHipWorkspace FelixHipWorkspace;
@@ -149,6 +161,25 @@ int felix_hip_smoke_fft_f64(
     size_t cols,
     const double* input,
     double* roundtrip_out
+);
+
+/* Standalone GPU Gaussian pre-filter helper for parity tests. */
+int felix_hip_gaussian_filter_f32(
+    size_t width,
+    size_t height,
+    int32_t kernel_size,
+    double sigma,
+    const float* img_in,
+    float* img_out
+);
+
+int felix_hip_gaussian_filter_f64(
+    size_t width,
+    size_t height,
+    int32_t kernel_size,
+    double sigma,
+    const double* img_in,
+    double* img_out
 );
 
 /* Standalone GPU B-spline prefilter helper for intermediate parity tests. */

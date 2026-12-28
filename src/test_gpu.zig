@@ -363,6 +363,105 @@ test "hip_bspline_prefilter_parity" {
     }
 }
 
+test "hip_gaussian_filter_parity" {
+    const allocator = std.testing.allocator;
+    const width: usize = 64;
+    const height: usize = 48;
+    const num_px = width * height;
+
+    const img_raw = try allocator.alloc(f64, num_px);
+    defer allocator.free(img_raw);
+    for (0..height) |yy| {
+        for (0..width) |xx| {
+            const idx = yy * width + xx;
+            img_raw[idx] = 100.0 + 45.0 * @sin(@as(f64, @floatFromInt(xx)) * 0.25) *
+                @cos(@as(f64, @floatFromInt(yy)) * 0.18);
+        }
+    }
+
+    const cases = [_]struct { ksize: i32, sigma: f64 }{
+        .{ .ksize = 5, .sigma = 1.0 },
+        .{ .ksize = 7, .sigma = 1.5 },
+    };
+
+    for (cases) |case| {
+        const ksize: usize = @intCast(case.ksize);
+        const radius: isize = @intCast(ksize / 2);
+        const denom: f64 = 2.0 * case.sigma * case.sigma;
+        const kern = try allocator.alloc(f64, ksize);
+        defer allocator.free(kern);
+        var wsum: f64 = 0.0;
+        var kk: isize = -radius;
+        while (kk <= radius) : (kk += 1) {
+            const k_sq: f64 = @floatFromInt(kk * kk);
+            const wt = @exp(-k_sq / denom);
+            kern[@intCast(kk + radius)] = wt;
+            wsum += wt;
+        }
+        for (kern) |*wt| {
+            wt.* /= wsum;
+        }
+
+        const tmp_buf = try allocator.alloc(f64, num_px);
+        defer allocator.free(tmp_buf);
+        const cpu_buf = try allocator.alloc(f64, num_px);
+        defer allocator.free(cpu_buf);
+
+        const max_x: isize = @intCast(width - 1);
+        for (0..height) |yy| {
+            for (0..width) |xx| {
+                var acc: f64 = 0.0;
+                const xx_i: isize = @intCast(xx);
+                var tap: isize = -radius;
+                while (tap <= radius) : (tap += 1) {
+                    const cx: usize = @intCast(std.math.clamp(xx_i + tap, 0, max_x));
+                    acc += img_raw[yy * width + cx] * kern[@intCast(tap + radius)];
+                }
+                tmp_buf[yy * width + xx] = acc;
+            }
+        }
+        const max_y: isize = @intCast(height - 1);
+        for (0..height) |yy| {
+            for (0..width) |xx| {
+                var acc: f64 = 0.0;
+                const yy_i: isize = @intCast(yy);
+                var tap: isize = -radius;
+                while (tap <= radius) : (tap += 1) {
+                    const cy: usize = @intCast(std.math.clamp(yy_i + tap, 0, max_y));
+                    acc += tmp_buf[cy * width + xx] * kern[@intCast(tap + radius)];
+                }
+                cpu_buf[yy * width + xx] = acc;
+            }
+        }
+
+        inline for (.{ f32, f64 }) |T| {
+            const img_in = try allocator.alloc(T, num_px);
+            defer allocator.free(img_in);
+            for (0..num_px) |ii| {
+                img_in[ii] = @floatCast(img_raw[ii]);
+            }
+            const img_out = try allocator.alloc(T, num_px);
+            defer allocator.free(img_out);
+
+            try felix_hip.gaussianFilter(
+                T,
+                width,
+                height,
+                case.ksize,
+                case.sigma,
+                img_in,
+                img_out,
+            );
+
+            const tol: f64 = if (T == f32) 1e-4 else 1e-12;
+            for (0..num_px) |ii| {
+                const gpu_val: f64 = @floatCast(img_out[ii]);
+                try std.testing.expectApproxEqAbs(cpu_buf[ii], gpu_val, tol);
+            }
+        }
+    }
+}
+
 test "hip_synthetic_rigid_raster_and_repair_parity" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
@@ -1055,6 +1154,80 @@ test "hip_all_precision_modes_dic_challenge_equivalence" {
     }
 }
 
+test "hip_hermite_cubic_parity" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const width: usize = 160;
+    const height: usize = 160;
+    const shift_u: f64 = 2.3;
+    const shift_v: f64 = -1.7;
+    const du_dx: f64 = 0.025;
+    const du_dy: f64 = -0.015;
+    const dv_dx: f64 = 0.012;
+    const dv_dy: f64 = -0.02;
+
+    var imgs = try makeSyntheticAffinePair(
+        allocator,
+        width,
+        height,
+        shift_u,
+        shift_v,
+        du_dx,
+        du_dy,
+        dv_dx,
+        dv_dy,
+        1.15,
+        10.0,
+    );
+    defer felix.deinitImage(allocator, &imgs[0]);
+    defer felix.deinitImage(allocator, &imgs[1]);
+
+    var roi = try felix.initRectRoiMask(allocator, width, height, 28, 28, 28, 28);
+    defer felix.deinitRoiMask(allocator, &roi);
+
+    const modes = [_]felix.PrecisionMode{ .pure_f64, .pure_f32 };
+    for (modes) |mode| {
+        const cpu_conf = felix.Config{
+            .subset_size = 21,
+            .subset_step = 10,
+            .max_disp = 16,
+            .corr_crit = .znssd,
+            .shape_func = .affine,
+            .optimizer = .icgn,
+            .interp_routine = .hermite,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .raster,
+            .image_filter_kernel = 1,
+            .precision_mode = mode,
+            .num_threads = 2,
+        };
+        var gpu_conf = cpu_conf;
+        gpu_conf.corr_strategy = .raster_gpu;
+
+        var cpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, cpu_conf);
+        defer felix.deinitDicResults(allocator, &cpu_res);
+        var gpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, gpu_conf);
+        defer felix.deinitDicResults(allocator, &gpu_res);
+
+        const stats = compareDicResults(&cpu_res, &gpu_res);
+        var label_buf: [128]u8 = undefined;
+        const label = std.fmt.bufPrint(
+            &label_buf,
+            "hermite affine {s}",
+            .{@tagName(mode)},
+        ) catch "hermite affine";
+        printParityStats(label, stats);
+
+        try std.testing.expectEqual(stats.total_entries, stats.cpu_valid);
+        try std.testing.expectEqual(stats.total_entries, stats.gpu_valid);
+        const tol: f64 = if (mode == .pure_f32) 1e-4 else 1e-5;
+        try std.testing.expect(stats.max_du < tol);
+        try std.testing.expect(stats.max_dv < tol);
+        try std.testing.expect(stats.max_dcost < tol);
+    }
+}
+
 test "hip_unsupported_config_errors" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
@@ -1082,48 +1255,6 @@ test "hip_unsupported_config_errors" {
     };
 
     // Unported 2D features tracked in log/gpu_todo.md must fail explicitly.
-    var hermite_conf = base_conf;
-    hermite_conf.interp_routine = .hermite;
-    try std.testing.expectError(
-        error.UnsupportedGpuConfig,
-        felix.correlate2dImages(allocator, io, &imgs, roi.mask, hermite_conf),
-    );
-
-    var falm_conf = base_conf;
-    falm_conf.optimizer = .falm;
-    try std.testing.expectError(
-        error.UnsupportedGpuConfig,
-        felix.correlate2dImages(allocator, io, &imgs, roi.mask, falm_conf),
-    );
-
-    var rigid_conf = base_conf;
-    rigid_conf.shape_func = .rigid;
-    try std.testing.expectError(
-        error.UnsupportedGpuConfig,
-        felix.correlate2dImages(allocator, io, &imgs, roi.mask, rigid_conf),
-    );
-
-    var quad_conf = base_conf;
-    quad_conf.shape_func = .quad;
-    try std.testing.expectError(
-        error.UnsupportedGpuConfig,
-        felix.correlate2dImages(allocator, io, &imgs, roi.mask, quad_conf),
-    );
-
-    var ssd_conf = base_conf;
-    ssd_conf.corr_crit = .ssd;
-    try std.testing.expectError(
-        error.UnsupportedGpuConfig,
-        felix.correlate2dImages(allocator, io, &imgs, roi.mask, ssd_conf),
-    );
-
-    var nssd_conf = base_conf;
-    nssd_conf.corr_crit = .nssd;
-    try std.testing.expectError(
-        error.UnsupportedGpuConfig,
-        felix.correlate2dImages(allocator, io, &imgs, roi.mask, nssd_conf),
-    );
-
     var single_win_conf = base_conf;
     single_win_conf.seed_strategy = .fft_single_win;
     try std.testing.expectError(
@@ -1138,4 +1269,206 @@ test "hip_unsupported_config_errors" {
         error.UnsupportedGpuConfig,
         felix.correlate2dImages(allocator, io, &imgs, roi.mask, incr_conf),
     );
+}
+
+test "hip_ssd_and_nssd_parity" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const width: usize = 160;
+    const height: usize = 160;
+    var imgs = try makeSyntheticAffinePair(
+        allocator,
+        width,
+        height,
+        2.2,
+        -1.5,
+        0.02,
+        -0.01,
+        0.01,
+        -0.015,
+        1.0,
+        0.0,
+    );
+    defer felix.deinitImage(allocator, &imgs[0]);
+    defer felix.deinitImage(allocator, &imgs[1]);
+
+    var roi = try felix.initRectRoiMask(allocator, width, height, 28, 28, 28, 28);
+    defer felix.deinitRoiMask(allocator, &roi);
+
+    const crits = [_]felix.CorrCrit{ .ssd, .nssd };
+    for (crits) |crit| {
+        const cpu_conf = felix.Config{
+            .subset_size = 21,
+            .subset_step = 10,
+            .max_disp = 16,
+            .corr_crit = crit,
+            .shape_func = .affine,
+            .optimizer = .icgn,
+            .interp_routine = .bspline,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .raster,
+            .image_filter_kernel = 1,
+            .precision_mode = .pure_f64,
+            .num_threads = 2,
+        };
+        var gpu_conf = cpu_conf;
+        gpu_conf.corr_strategy = .raster_gpu;
+
+        var cpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, cpu_conf);
+        defer felix.deinitDicResults(allocator, &cpu_res);
+        var gpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, gpu_conf);
+        defer felix.deinitDicResults(allocator, &gpu_res);
+
+        const stats = compareDicResults(&cpu_res, &gpu_res);
+        var label_buf: [128]u8 = undefined;
+        const label = std.fmt.bufPrint(
+            &label_buf,
+            "icgn affine {s}",
+            .{@tagName(crit)},
+        ) catch "icgn affine";
+        printParityStats(label, stats);
+
+        try std.testing.expectEqual(stats.total_entries, stats.cpu_valid);
+        try std.testing.expectEqual(stats.total_entries, stats.gpu_valid);
+        try std.testing.expect(stats.max_du < 1e-5);
+        try std.testing.expect(stats.max_dv < 1e-5);
+        try std.testing.expect(stats.max_dcost < 1e-6);
+    }
+}
+
+test "hip_rigid_and_quad_shape_parity" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const width: usize = 160;
+    const height: usize = 160;
+    var imgs = try makeSyntheticAffinePair(
+        allocator,
+        width,
+        height,
+        2.1,
+        -1.6,
+        0.015,
+        -0.01,
+        0.008,
+        -0.012,
+        1.1,
+        5.0,
+    );
+    defer felix.deinitImage(allocator, &imgs[0]);
+    defer felix.deinitImage(allocator, &imgs[1]);
+
+    var roi = try felix.initRectRoiMask(allocator, width, height, 28, 28, 28, 28);
+    defer felix.deinitRoiMask(allocator, &roi);
+
+    const shapes = [_]felix.ShapeFunc{ .rigid, .quad };
+    for (shapes) |shape| {
+        const cpu_conf = felix.Config{
+            .subset_size = 21,
+            .subset_step = 10,
+            .max_disp = 16,
+            .corr_crit = .znssd,
+            .shape_func = shape,
+            .optimizer = .icgn,
+            .interp_routine = .bspline,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .raster,
+            .image_filter_kernel = 1,
+            .precision_mode = .pure_f64,
+            .num_threads = 2,
+        };
+        var gpu_conf = cpu_conf;
+        gpu_conf.corr_strategy = .raster_gpu;
+
+        var cpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, cpu_conf);
+        defer felix.deinitDicResults(allocator, &cpu_res);
+        var gpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, gpu_conf);
+        defer felix.deinitDicResults(allocator, &gpu_res);
+
+        const stats = compareDicResults(&cpu_res, &gpu_res);
+        var label_buf: [128]u8 = undefined;
+        const label = std.fmt.bufPrint(
+            &label_buf,
+            "icgn {s} znssd",
+            .{@tagName(shape)},
+        ) catch "icgn shape";
+        printParityStats(label, stats);
+
+        try std.testing.expectEqual(stats.total_entries, stats.cpu_valid);
+        try std.testing.expectEqual(stats.total_entries, stats.gpu_valid);
+        try std.testing.expect(stats.max_du < 1e-4);
+        try std.testing.expect(stats.max_dv < 1e-4);
+        try std.testing.expect(stats.max_dcost < 1e-5);
+    }
+}
+
+test "hip_falm_optimizer_parity" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const width: usize = 160;
+    const height: usize = 160;
+    var imgs = try makeSyntheticAffinePair(
+        allocator,
+        width,
+        height,
+        2.0,
+        -1.4,
+        0.015,
+        -0.008,
+        0.008,
+        -0.012,
+        1.0,
+        0.0,
+    );
+    defer felix.deinitImage(allocator, &imgs[0]);
+    defer felix.deinitImage(allocator, &imgs[1]);
+
+    var roi = try felix.initRectRoiMask(allocator, width, height, 28, 28, 28, 28);
+    defer felix.deinitRoiMask(allocator, &roi);
+
+    const cases = [_]struct { shape: felix.ShapeFunc, crit: felix.CorrCrit }{
+        .{ .shape = .affine, .crit = .znssd },
+        .{ .shape = .rigid, .crit = .ssd },
+        .{ .shape = .quad, .crit = .nssd },
+    };
+    for (cases) |case| {
+        const cpu_conf = felix.Config{
+            .subset_size = 21,
+            .subset_step = 10,
+            .max_disp = 16,
+            .corr_crit = case.crit,
+            .shape_func = case.shape,
+            .optimizer = .falm,
+            .interp_routine = .bspline,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .raster,
+            .image_filter_kernel = 1,
+            .precision_mode = .pure_f64,
+            .num_threads = 2,
+        };
+        var gpu_conf = cpu_conf;
+        gpu_conf.corr_strategy = .raster_gpu;
+
+        var cpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, cpu_conf);
+        defer felix.deinitDicResults(allocator, &cpu_res);
+        var gpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, gpu_conf);
+        defer felix.deinitDicResults(allocator, &gpu_res);
+
+        const stats = compareDicResults(&cpu_res, &gpu_res);
+        var label_buf: [128]u8 = undefined;
+        const label = std.fmt.bufPrint(
+            &label_buf,
+            "falm {s} {s}",
+            .{ @tagName(case.shape), @tagName(case.crit) },
+        ) catch "falm";
+        printParityStats(label, stats);
+
+        try std.testing.expectEqual(stats.total_entries, stats.cpu_valid);
+        try std.testing.expectEqual(stats.total_entries, stats.gpu_valid);
+        try std.testing.expect(stats.max_du < 1e-4);
+        try std.testing.expect(stats.max_dv < 1e-4);
+        try std.testing.expect(stats.max_dcost < 1e-5);
+    }
 }

@@ -2,6 +2,7 @@
 #define FELIX_HIP_MULTIWINDOW_HPP
 
 #include "bspline_hip.hpp"
+#include "hermite_hip.hpp"
 #include "felix_hip.h"
 
 #include <hip/hip_runtime.h>
@@ -140,6 +141,7 @@ __global__ void mwExtractAndNormKernel(
     const T* __restrict__ coeff_def,
     int px_hori,
     int px_vert,
+    int interp_routine,
     const T* __restrict__ coords,
     const uint8_t* __restrict__ active_ss,
     const uint8_t* __restrict__ seed_count,
@@ -233,7 +235,8 @@ __global__ void mwExtractAndNormKernel(
         const int yy = static_cast<int>(idx) / search_area;
         const int xx = static_cast<int>(idx) - yy * search_area;
         my_ref[idx] = static_cast<T>(0.0);
-        my_def[idx] = evalBspline<T>(
+        my_def[idx] = evalInterp<T>(
+            interp_routine,
             coeff_def,
             px_hori,
             px_vert,
@@ -256,7 +259,14 @@ __global__ void mwExtractAndNormKernel(
         const int ty = static_cast<int>(llround(static_cast<double>(win_origin + static_cast<T>(rr))));
         const size_t idx_win = static_cast<size_t>(ty) * search_area + static_cast<size_t>(tx);
         if (ipx_x >= 0 && ipx_x < px_hori && ipx_y >= 0 && ipx_y < px_vert) {
-            my_ref[idx_win] = evalBspline<T>(coeff_ref, px_hori, px_vert, px_x, px_y);
+            my_ref[idx_win] = evalInterp<T>(
+                interp_routine,
+                coeff_ref,
+                px_hori,
+                px_vert,
+                px_x,
+                px_y
+            );
         }
     }
     __syncthreads();
@@ -706,6 +716,7 @@ int runMultiwindowOnDeviceImpl(
     const T* d_coeff_def,
     int px_hori,
     int px_vert,
+    int interp_routine,
     const MwLevelHostDesc<T>* levels,
     size_t num_levels,
     bool fft_filter,
@@ -921,6 +932,7 @@ int runMultiwindowOnDeviceImpl(
                 d_coeff_def,
                 px_hori,
                 px_vert,
+                interp_routine,
                 curr_dev.d_coords,
                 curr_dev.d_active,
                 curr_dev.d_seed_count,
@@ -1126,6 +1138,7 @@ int runMultiwindowOnDevice(
     const T* d_coeff_def,
     int px_hori,
     int px_vert,
+    int interp_routine,
     const MwLevelHostDesc<T>* levels,
     size_t num_levels,
     bool fft_filter,
@@ -1147,6 +1160,7 @@ int runMultiwindowOnDevice(
             d_coeff_def,
             px_hori,
             px_vert,
+            interp_routine,
             levels,
             num_levels,
             fft_filter,
@@ -1167,6 +1181,7 @@ int runMultiwindowOnDevice(
         d_coeff_def,
         px_hori,
         px_vert,
+        interp_routine,
         levels,
         num_levels,
         fft_filter,

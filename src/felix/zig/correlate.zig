@@ -248,46 +248,21 @@ fn imageToSlice(
     return out;
 }
 
-fn loadFilteredImageFromMemory(
+fn loadRawImageFromMemory(
     comptime InterpF: type,
     allocator: std.mem.Allocator,
-    exec: *parachunkexec.ParaChunkExecutor,
     img: image_mod.Image,
-    conf: config.Config,
 ) ![]InterpF {
-    if (conf.image_filter_kernel > 1) {
-        var filtered = try image_mod.cloneImage(img, allocator);
-        defer image_mod.deinitImage(allocator, &filtered);
-        try image_mod.applyGaussianFilter(
-            allocator,
-            exec,
-            conf.image_filter_kernel,
-            conf.image_filter_sigma,
-            &filtered,
-        );
-        return imageToSlice(InterpF, allocator, filtered);
-    }
     return imageToSlice(InterpF, allocator, img);
 }
 
-fn loadFilteredImageFromFile(
+fn loadRawImageFromFile(
     comptime InterpF: type,
     allocator: std.mem.Allocator,
-    exec: *parachunkexec.ParaChunkExecutor,
     path: []const u8,
-    conf: config.Config,
 ) ![]InterpF {
     var img = try image_mod.readTiff(allocator, path);
     defer image_mod.deinitImage(allocator, &img);
-    if (conf.image_filter_kernel > 1) {
-        try image_mod.applyGaussianFilter(
-            allocator,
-            exec,
-            conf.image_filter_kernel,
-            conf.image_filter_sigma,
-            &img,
-        );
-    }
     return imageToSlice(InterpF, allocator, img);
 }
 
@@ -339,24 +314,18 @@ pub const ImageSource = union(enum) {
         self: ImageSource,
         comptime InterpF: type,
         allocator: std.mem.Allocator,
-        exec: *parachunkexec.ParaChunkExecutor,
         idx: usize,
-        conf: config.Config,
     ) ![]InterpF {
         return switch (self) {
-            .in_memory => |imgs| loadFilteredImageFromMemory(
+            .in_memory => |imgs| loadRawImageFromMemory(
                 InterpF,
                 allocator,
-                exec,
                 imgs[idx],
-                conf,
             ),
-            .file_paths => |paths| loadFilteredImageFromFile(
+            .file_paths => |paths| loadRawImageFromFile(
                 InterpF,
                 allocator,
-                exec,
                 paths[idx],
-                conf,
             ),
         };
     }
@@ -503,12 +472,8 @@ fn correlate2dTyped(
         if (comptime !buildconfig.gpu_enabled) {
             return error.GpuNotEnabled;
         }
-        if (conf.interp_routine != .bspline or
-            conf.optimizer != .icgn or
-            conf.shape_func != .affine or
-            conf.corr_crit != .znssd or
-            (conf.seed_strategy != .fft_multi_win and
-                conf.seed_strategy != .fft_multi_win_then_prev_frame) or
+        if ((conf.seed_strategy != .fft_multi_win and
+            conf.seed_strategy != .fft_multi_win_then_prev_frame) or
             conf.incremental_cond != .off)
         {
             return error.UnsupportedGpuConfig;
@@ -523,7 +488,7 @@ fn correlate2dTyped(
 
     const t_ref0 = std.Io.Clock.awake.now(io);
     const ref_img_f: ?[]InterpF = if (is_gpu)
-        try source.loadImage(InterpF, allocator, &exec, 0, conf)
+        try source.loadImage(InterpF, allocator, 0)
     else
         null;
     defer if (ref_img_f) |buf| allocator.free(buf);
@@ -567,9 +532,7 @@ fn correlate2dTyped(
                 const def_img_f = try source.loadImage(
                     InterpF,
                     allocator,
-                    &exec,
                     img_num,
-                    conf,
                 );
                 defer allocator.free(def_img_f);
                 const t_load1 = std.Io.Clock.awake.now(io);
@@ -1858,7 +1821,8 @@ fn runGpuFrame(
         defer allocator.free(out_conv);
         const out_valid = try allocator.alloc(u8, num_ss);
         defer allocator.free(out_valid);
-        const out_p = try allocator.alloc(SolverF, 6 * num_ss);
+        const num_params = config.numShapeParams(conf.shape_func);
+        const out_p = try allocator.alloc(SolverF, num_params * num_ss);
         defer allocator.free(out_p);
 
         var gpu_res = felix_hip.RasterResults(SolverF){
@@ -1898,10 +1862,24 @@ fn runGpuFrame(
             .gpu_chunk_size = if (conf.gpu_chunking == .auto) 65536 else 0,
             .fft_use_f32 = conf.precision_mode.fftIsF32(),
             .temporal_seeding = conf.seed_strategy == .fft_multi_win_then_prev_frame,
+            .image_filter_kernel = conf.image_filter_kernel,
+            .interp_routine = if (conf.interp_routine == .hermite) 1 else 0,
+            .corr_crit = switch (conf.corr_crit) {
+                .ssd => 0,
+                .nssd => 1,
+                .znssd => 2,
+            },
+            .shape_func = switch (conf.shape_func) {
+                .rigid => 0,
+                .affine => 1,
+                .quad => 2,
+            },
+            .optimizer = if (conf.optimizer == .falm) 1 else 0,
             .precision = @floatCast(conf.precision),
             .threshold = @floatCast(conf.threshold),
             .fft_filter_threshold = @floatCast(pyramid.mwconf.fft_filter_threshold),
             .fft_filter_corr_power = @floatCast(pyramid.mwconf.fft_filter_corr_power),
+            .image_filter_sigma = @floatCast(conf.image_filter_sigma),
         };
 
         const do_repair = conf.corr_strategy == .raster_repair_gpu;
@@ -1933,8 +1911,8 @@ fn runGpuFrame(
             results_def.niter[ss] = out_iter[ss];
             results_def.conv[ss] = out_conv[ss] != 0;
             results_def.valid_match[ss] = out_valid[ss] != 0;
-            const p_base = ss * 6;
-            for (0..6) |kk| {
+            const p_base = ss * num_params;
+            for (0..num_params) |kk| {
                 results_def.p[p_base + kk] = @floatCast(out_p[p_base + kk]);
             }
         }

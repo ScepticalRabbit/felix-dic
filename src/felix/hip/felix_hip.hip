@@ -1,5 +1,7 @@
 #include "felix_hip.h"
 #include "bspline_hip.hpp"
+#include "gaussian_hip.hpp"
+#include "hermite_hip.hpp"
 #include "icgn_hip.hpp"
 #include "multiwindow_hip.hpp"
 
@@ -15,6 +17,7 @@ struct FelixHipWorkspace {
     felix_hip::FftPlanCache plan_cache;
 
     void* d_img = nullptr;
+    void* d_img_tmp = nullptr;
     void* d_coeff_ref = nullptr;
     void* d_coeff_def = nullptr;
     void* h_pinned_img = nullptr;
@@ -26,6 +29,9 @@ struct FelixHipWorkspace {
     int cached_ref_hori = 0;
     int cached_ref_vert = 0;
     size_t cached_ref_elem_size = 0;
+    int cached_ref_filter_kernel = 0;
+    double cached_ref_filter_sigma = 0.0;
+    int cached_ref_interp_routine = -1;
 
     void* d_out_u = nullptr;
     void* d_out_v = nullptr;
@@ -70,14 +76,22 @@ struct FelixHipWorkspace {
         if (h_pinned_img) (void)hipHostFree(h_pinned_img);
         if (d_coeff_def) (void)hipFree(d_coeff_def);
         if (d_coeff_ref) (void)hipFree(d_coeff_ref);
+        if (d_img_tmp) (void)hipFree(d_img_tmp);
         if (d_img) (void)hipFree(d_img);
     }
 
     int ensureImageBuffers(size_t img_bytes, size_t padded_bytes) {
         if (img_bytes > img_cap_bytes) {
+            if (d_img_tmp) (void)hipFree(d_img_tmp);
             if (d_img) (void)hipFree(d_img);
+            d_img_tmp = nullptr;
             d_img = nullptr;
-            if (hipMalloc(&d_img, img_bytes) != hipSuccess) {
+            if (hipMalloc(&d_img, img_bytes) != hipSuccess ||
+                hipMalloc(&d_img_tmp, img_bytes) != hipSuccess) {
+                if (d_img_tmp) (void)hipFree(d_img_tmp);
+                if (d_img) (void)hipFree(d_img);
+                d_img_tmp = nullptr;
+                d_img = nullptr;
                 img_cap_bytes = 0;
                 return FELIX_HIP_ERR_RUNTIME;
             }
@@ -145,7 +159,7 @@ struct FelixHipWorkspace {
             hipMalloc(&d_out_iter, num_ss * sizeof(int32_t)) != hipSuccess ||
             hipMalloc(&d_out_conv, num_ss * sizeof(uint8_t)) != hipSuccess ||
             hipMalloc(&d_out_valid, num_ss * sizeof(uint8_t)) != hipSuccess ||
-            hipMalloc(&d_out_p, 6 * num_ss * elem_size) != hipSuccess ||
+            hipMalloc(&d_out_p, 12 * num_ss * elem_size) != hipSuccess ||
             hipMalloc(&d_failed_list, num_ss * sizeof(uint32_t)) != hipSuccess ||
             hipMalloc(&d_failed_count, sizeof(uint32_t)) != hipSuccess) {
             return FELIX_HIP_ERR_RUNTIME;
@@ -335,6 +349,59 @@ int smokeFftImpl(size_t rows, size_t cols, const T* input, T* roundtrip_out) {
 }
 
 template <typename T>
+int gaussianFilterHostImpl(
+    size_t width,
+    size_t height,
+    int32_t kernel_size,
+    double sigma,
+    const T* img_in,
+    T* img_out
+) {
+    if (width == 0 || height == 0 || img_in == nullptr || img_out == nullptr) {
+        return FELIX_HIP_ERR_INVALID_ARG;
+    }
+    const size_t img_bytes = width * height * sizeof(T);
+    if (kernel_size <= 1) {
+        std::memcpy(img_out, img_in, img_bytes);
+        return FELIX_HIP_OK;
+    }
+    T* d_img = nullptr;
+    T* d_tmp = nullptr;
+    if (hipMalloc(&d_img, img_bytes) != hipSuccess ||
+        hipMalloc(&d_tmp, img_bytes) != hipSuccess) {
+        if (d_tmp) (void)hipFree(d_tmp);
+        if (d_img) (void)hipFree(d_img);
+        return FELIX_HIP_ERR_RUNTIME;
+    }
+    int status = FELIX_HIP_OK;
+    if (hipMemcpy(d_img, img_in, img_bytes, hipMemcpyHostToDevice) != hipSuccess) {
+        status = FELIX_HIP_ERR_RUNTIME;
+    }
+    if (status == FELIX_HIP_OK) {
+        const hipError_t err = launchGaussianFilter<T>(
+            d_img,
+            d_tmp,
+            static_cast<int>(width),
+            static_cast<int>(height),
+            static_cast<int>(kernel_size),
+            sigma
+        );
+        if (err == hipErrorInvalidValue) {
+            status = FELIX_HIP_ERR_INVALID_ARG;
+        } else if (err != hipSuccess) {
+            status = FELIX_HIP_ERR_RUNTIME;
+        }
+    }
+    if (status == FELIX_HIP_OK &&
+        hipMemcpy(img_out, d_img, img_bytes, hipMemcpyDeviceToHost) != hipSuccess) {
+        status = FELIX_HIP_ERR_RUNTIME;
+    }
+    (void)hipFree(d_tmp);
+    (void)hipFree(d_img);
+    return status;
+}
+
+template <typename T>
 int bsplinePrefilterHostImpl(
     size_t width,
     size_t height,
@@ -390,6 +457,9 @@ int uploadAndPrefilterPair(
     const T* img_def,
     int px_hori,
     int px_vert,
+    int filter_kernel,
+    double filter_sigma,
+    int interp_routine,
     T** d_coeff_ref_out,
     T** d_coeff_def_out,
     double* h2d_ms_out = nullptr,
@@ -397,10 +467,12 @@ int uploadAndPrefilterPair(
     FelixHipWorkspace* ws = nullptr
 ) {
     const size_t img_bytes = static_cast<size_t>(px_hori) * static_cast<size_t>(px_vert) * sizeof(T);
-    const size_t padded_bytes =
-        static_cast<size_t>(px_hori + 4) * static_cast<size_t>(px_vert + 4) * sizeof(T);
+    const size_t padded_bytes = (interp_routine == FELIX_INTERP_HERMITE)
+        ? (4ull * static_cast<size_t>(px_hori) * static_cast<size_t>(px_vert) * sizeof(T))
+        : (static_cast<size_t>(px_hori + 4) * static_cast<size_t>(px_vert + 4) * sizeof(T));
 
     T* d_img = nullptr;
+    T* d_img_tmp = nullptr;
     T* d_coeff_ref = nullptr;
     T* d_coeff_def = nullptr;
     bool skip_ref = false;
@@ -410,18 +482,24 @@ int uploadAndPrefilterPair(
             return FELIX_HIP_ERR_RUNTIME;
         }
         d_img = static_cast<T*>(ws->d_img);
+        d_img_tmp = static_cast<T*>(ws->d_img_tmp);
         d_coeff_ref = static_cast<T*>(ws->d_coeff_ref);
         d_coeff_def = static_cast<T*>(ws->d_coeff_def);
         skip_ref = (ws->cached_ref_ptr == static_cast<const void*>(img_ref) &&
                     ws->cached_ref_hori == px_hori &&
                     ws->cached_ref_vert == px_vert &&
-                    ws->cached_ref_elem_size == sizeof(T));
+                    ws->cached_ref_elem_size == sizeof(T) &&
+                    ws->cached_ref_filter_kernel == filter_kernel &&
+                    ws->cached_ref_filter_sigma == filter_sigma &&
+                    ws->cached_ref_interp_routine == interp_routine);
     } else {
         if (hipMalloc(&d_img, img_bytes) != hipSuccess ||
+            (filter_kernel > 1 && hipMalloc(&d_img_tmp, img_bytes) != hipSuccess) ||
             hipMalloc(&d_coeff_ref, padded_bytes) != hipSuccess ||
             hipMalloc(&d_coeff_def, padded_bytes) != hipSuccess) {
             if (d_coeff_def) (void)hipFree(d_coeff_def);
             if (d_coeff_ref) (void)hipFree(d_coeff_ref);
+            if (d_img_tmp) (void)hipFree(d_img_tmp);
             if (d_img) (void)hipFree(d_img);
             return FELIX_HIP_ERR_RUNTIME;
         }
@@ -448,8 +526,24 @@ int uploadAndPrefilterPair(
                 (void)hipDeviceSynchronize();
                 t_bs0 = felixHostNowMs();
             }
-            if (launchBsplinePrefilter<T>(d_img, d_coeff_ref, px_hori, px_vert) != hipSuccess) {
+            if (filter_kernel > 1 &&
+                launchGaussianFilter<T>(
+                    d_img,
+                    d_img_tmp,
+                    px_hori,
+                    px_vert,
+                    filter_kernel,
+                    filter_sigma
+                ) != hipSuccess) {
                 status = FELIX_HIP_ERR_RUNTIME;
+            }
+            if (status == FELIX_HIP_OK) {
+                const hipError_t pre_err = (interp_routine == FELIX_INTERP_HERMITE)
+                    ? launchHermitePrefilter<T>(d_img, d_coeff_ref, px_hori, px_vert)
+                    : launchBsplinePrefilter<T>(d_img, d_coeff_ref, px_hori, px_vert);
+                if (pre_err != hipSuccess) {
+                    status = FELIX_HIP_ERR_RUNTIME;
+                }
             }
             if (do_time && status == FELIX_HIP_OK) {
                 (void)hipDeviceSynchronize();
@@ -461,6 +555,9 @@ int uploadAndPrefilterPair(
             ws->cached_ref_hori = px_hori;
             ws->cached_ref_vert = px_vert;
             ws->cached_ref_elem_size = sizeof(T);
+            ws->cached_ref_filter_kernel = filter_kernel;
+            ws->cached_ref_filter_sigma = filter_sigma;
+            ws->cached_ref_interp_routine = interp_routine;
         }
     }
 
@@ -482,8 +579,24 @@ int uploadAndPrefilterPair(
             (void)hipDeviceSynchronize();
             t_bs0 = felixHostNowMs();
         }
-        if (launchBsplinePrefilter<T>(d_img, d_coeff_def, px_hori, px_vert) != hipSuccess) {
+        if (filter_kernel > 1 &&
+            launchGaussianFilter<T>(
+                d_img,
+                d_img_tmp,
+                px_hori,
+                px_vert,
+                filter_kernel,
+                filter_sigma
+            ) != hipSuccess) {
             status = FELIX_HIP_ERR_RUNTIME;
+        }
+        if (status == FELIX_HIP_OK) {
+            const hipError_t pre_err = (interp_routine == FELIX_INTERP_HERMITE)
+                ? launchHermitePrefilter<T>(d_img, d_coeff_def, px_hori, px_vert)
+                : launchBsplinePrefilter<T>(d_img, d_coeff_def, px_hori, px_vert);
+            if (pre_err != hipSuccess) {
+                status = FELIX_HIP_ERR_RUNTIME;
+            }
         }
         if (do_time && status == FELIX_HIP_OK) {
             (void)hipDeviceSynchronize();
@@ -492,6 +605,7 @@ int uploadAndPrefilterPair(
     }
 
     if (ws == nullptr) {
+        if (d_img_tmp) (void)hipFree(d_img_tmp);
         (void)hipFree(d_img);
         if (status != FELIX_HIP_OK) {
             (void)hipFree(d_coeff_def);
@@ -529,6 +643,9 @@ int multiwindowHostImpl(
         img_def,
         cfg->px_hori,
         cfg->px_vert,
+        cfg->image_filter_kernel,
+        static_cast<double>(cfg->image_filter_sigma),
+        cfg->interp_routine,
         &d_coeff_ref,
         &d_coeff_def
     );
@@ -570,6 +687,7 @@ int multiwindowHostImpl(
         d_coeff_def,
         cfg->px_hori,
         cfg->px_vert,
+        cfg->interp_routine,
         levels,
         num_levels,
         cfg->fft_filter != 0,
@@ -661,6 +779,9 @@ int rasterPipelineImpl(
         img_def,
         cfg->px_hori,
         cfg->px_vert,
+        cfg->image_filter_kernel,
+        static_cast<double>(cfg->image_filter_sigma),
+        cfg->interp_routine,
         &d_coeff_ref,
         &d_coeff_def,
         tm != nullptr ? &tm->h2d_ms : nullptr,
@@ -719,6 +840,7 @@ int rasterPipelineImpl(
             d_coeff_def,
             cfg->px_hori,
             cfg->px_vert,
+            cfg->interp_routine,
             levels,
             num_levels,
             cfg->fft_filter != 0,
@@ -775,7 +897,7 @@ int rasterPipelineImpl(
             hipMalloc(&d_out_iter, num_ss * sizeof(int32_t)) != hipSuccess ||
             hipMalloc(&d_out_conv, num_ss * sizeof(uint8_t)) != hipSuccess ||
             hipMalloc(&d_out_valid, num_ss * sizeof(uint8_t)) != hipSuccess ||
-            hipMalloc(&d_out_p, 6 * num_ss * sizeof(SolverT)) != hipSuccess) {
+            hipMalloc(&d_out_p, 12 * num_ss * sizeof(SolverT)) != hipSuccess) {
             status = FELIX_HIP_ERR_RUNTIME;
         }
     }
@@ -794,6 +916,9 @@ int rasterPipelineImpl(
 
     const unsigned int wg_size = 64u;
     const int raster_max_iter = (cfg->max_iter < 15) ? cfg->max_iter : 15;
+    const size_t num_params = (cfg->shape_func == FELIX_SHAPE_RIGID)
+        ? 2ull
+        : ((cfg->shape_func == FELIX_SHAPE_QUAD) ? 12ull : 6ull);
 
     if (status == FELIX_HIP_OK) {
         double t_icgn0 = 0.0;
@@ -808,39 +933,118 @@ int rasterPipelineImpl(
             const size_t batch = (offset + chunk < num_ss)
                 ? chunk
                 : (num_ss - offset);
-            hipLaunchKernelGGL(
-                (rasterIcgnKernel<InterpT, SolverT>),
-                dim3(static_cast<unsigned int>(batch)),
-                dim3(wg_size),
-                shared_bytes,
-                0,
-                d_coeff_ref,
-                d_coeff_def,
-                cfg->px_hori,
-                cfg->px_vert,
-                d_coords,
-                d_active,
-                d_init_u,
-                d_init_v,
-                offset,
-                num_ss,
-                cfg->ss_size,
-                raster_max_iter,
-                cfg->precision,
-                cfg->threshold,
-                cfg->out_of_frame_policy,
-                d_out_u,
-                d_out_v,
-                d_out_cost,
-                d_out_ftol,
-                d_out_xtol,
-                d_out_iter,
-                d_out_conv,
-                d_out_valid,
-                d_out_p,
-                do_repair ? d_failed_list : nullptr,
-                do_repair ? d_failed_count : nullptr
-            );
+            if (cfg->shape_func == FELIX_SHAPE_RIGID) {
+                hipLaunchKernelGGL(
+                    (rasterIcgnKernel<InterpT, SolverT, 2>),
+                    dim3(static_cast<unsigned int>(batch)),
+                    dim3(wg_size),
+                    shared_bytes,
+                    0,
+                    d_coeff_ref,
+                    d_coeff_def,
+                    cfg->px_hori,
+                    cfg->px_vert,
+                    cfg->interp_routine,
+                    cfg->corr_crit,
+                    cfg->optimizer,
+                    d_coords,
+                    d_active,
+                    d_init_u,
+                    d_init_v,
+                    offset,
+                    num_ss,
+                    cfg->ss_size,
+                    raster_max_iter,
+                    cfg->precision,
+                    cfg->threshold,
+                    cfg->out_of_frame_policy,
+                    d_out_u,
+                    d_out_v,
+                    d_out_cost,
+                    d_out_ftol,
+                    d_out_xtol,
+                    d_out_iter,
+                    d_out_conv,
+                    d_out_valid,
+                    d_out_p,
+                    do_repair ? d_failed_list : nullptr,
+                    do_repair ? d_failed_count : nullptr
+                );
+            } else if (cfg->shape_func == FELIX_SHAPE_QUAD) {
+                hipLaunchKernelGGL(
+                    (rasterIcgnKernel<InterpT, SolverT, 12>),
+                    dim3(static_cast<unsigned int>(batch)),
+                    dim3(wg_size),
+                    shared_bytes,
+                    0,
+                    d_coeff_ref,
+                    d_coeff_def,
+                    cfg->px_hori,
+                    cfg->px_vert,
+                    cfg->interp_routine,
+                    cfg->corr_crit,
+                    cfg->optimizer,
+                    d_coords,
+                    d_active,
+                    d_init_u,
+                    d_init_v,
+                    offset,
+                    num_ss,
+                    cfg->ss_size,
+                    raster_max_iter,
+                    cfg->precision,
+                    cfg->threshold,
+                    cfg->out_of_frame_policy,
+                    d_out_u,
+                    d_out_v,
+                    d_out_cost,
+                    d_out_ftol,
+                    d_out_xtol,
+                    d_out_iter,
+                    d_out_conv,
+                    d_out_valid,
+                    d_out_p,
+                    do_repair ? d_failed_list : nullptr,
+                    do_repair ? d_failed_count : nullptr
+                );
+            } else {
+                hipLaunchKernelGGL(
+                    (rasterIcgnKernel<InterpT, SolverT, 6>),
+                    dim3(static_cast<unsigned int>(batch)),
+                    dim3(wg_size),
+                    shared_bytes,
+                    0,
+                    d_coeff_ref,
+                    d_coeff_def,
+                    cfg->px_hori,
+                    cfg->px_vert,
+                    cfg->interp_routine,
+                    cfg->corr_crit,
+                    cfg->optimizer,
+                    d_coords,
+                    d_active,
+                    d_init_u,
+                    d_init_v,
+                    offset,
+                    num_ss,
+                    cfg->ss_size,
+                    raster_max_iter,
+                    cfg->precision,
+                    cfg->threshold,
+                    cfg->out_of_frame_policy,
+                    d_out_u,
+                    d_out_v,
+                    d_out_cost,
+                    d_out_ftol,
+                    d_out_xtol,
+                    d_out_iter,
+                    d_out_conv,
+                    d_out_valid,
+                    d_out_p,
+                    do_repair ? d_failed_list : nullptr,
+                    do_repair ? d_failed_count : nullptr
+                );
+            }
             if (hipGetLastError() != hipSuccess) {
                 status = FELIX_HIP_ERR_RUNTIME;
                 break;
@@ -961,35 +1165,106 @@ int rasterPipelineImpl(
                     break;
                 }
 
-                hipLaunchKernelGGL(
-                    (sparseRepairIcgnKernel<InterpT, SolverT>),
-                    dim3(host_wave_len),
-                    dim3(wg_size),
-                    shared_bytes,
-                    0,
-                    d_coeff_ref,
-                    d_coeff_def,
-                    cfg->px_hori,
-                    cfg->px_vert,
-                    d_coords,
-                    d_wave_ss,
-                    d_wave_nb,
-                    host_wave_len,
-                    cfg->ss_size,
-                    cfg->max_iter,
-                    cfg->precision,
-                    cfg->threshold,
-                    d_out_u,
-                    d_out_v,
-                    d_out_cost,
-                    d_out_ftol,
-                    d_out_xtol,
-                    d_out_iter,
-                    d_out_conv,
-                    d_out_valid,
-                    d_out_p,
-                    d_recovered
-                );
+                if (cfg->shape_func == FELIX_SHAPE_RIGID) {
+                    hipLaunchKernelGGL(
+                        (sparseRepairIcgnKernel<InterpT, SolverT, 2>),
+                        dim3(host_wave_len),
+                        dim3(wg_size),
+                        shared_bytes,
+                        0,
+                        d_coeff_ref,
+                        d_coeff_def,
+                        cfg->px_hori,
+                        cfg->px_vert,
+                        cfg->interp_routine,
+                        cfg->corr_crit,
+                        cfg->optimizer,
+                        d_coords,
+                        d_wave_ss,
+                        d_wave_nb,
+                        host_wave_len,
+                        cfg->ss_size,
+                        cfg->max_iter,
+                        cfg->precision,
+                        cfg->threshold,
+                        d_out_u,
+                        d_out_v,
+                        d_out_cost,
+                        d_out_ftol,
+                        d_out_xtol,
+                        d_out_iter,
+                        d_out_conv,
+                        d_out_valid,
+                        d_out_p,
+                        d_recovered
+                    );
+                } else if (cfg->shape_func == FELIX_SHAPE_QUAD) {
+                    hipLaunchKernelGGL(
+                        (sparseRepairIcgnKernel<InterpT, SolverT, 12>),
+                        dim3(host_wave_len),
+                        dim3(wg_size),
+                        shared_bytes,
+                        0,
+                        d_coeff_ref,
+                        d_coeff_def,
+                        cfg->px_hori,
+                        cfg->px_vert,
+                        cfg->interp_routine,
+                        cfg->corr_crit,
+                        cfg->optimizer,
+                        d_coords,
+                        d_wave_ss,
+                        d_wave_nb,
+                        host_wave_len,
+                        cfg->ss_size,
+                        cfg->max_iter,
+                        cfg->precision,
+                        cfg->threshold,
+                        d_out_u,
+                        d_out_v,
+                        d_out_cost,
+                        d_out_ftol,
+                        d_out_xtol,
+                        d_out_iter,
+                        d_out_conv,
+                        d_out_valid,
+                        d_out_p,
+                        d_recovered
+                    );
+                } else {
+                    hipLaunchKernelGGL(
+                        (sparseRepairIcgnKernel<InterpT, SolverT, 6>),
+                        dim3(host_wave_len),
+                        dim3(wg_size),
+                        shared_bytes,
+                        0,
+                        d_coeff_ref,
+                        d_coeff_def,
+                        cfg->px_hori,
+                        cfg->px_vert,
+                        cfg->interp_routine,
+                        cfg->corr_crit,
+                        cfg->optimizer,
+                        d_coords,
+                        d_wave_ss,
+                        d_wave_nb,
+                        host_wave_len,
+                        cfg->ss_size,
+                        cfg->max_iter,
+                        cfg->precision,
+                        cfg->threshold,
+                        d_out_u,
+                        d_out_v,
+                        d_out_cost,
+                        d_out_ftol,
+                        d_out_xtol,
+                        d_out_iter,
+                        d_out_conv,
+                        d_out_valid,
+                        d_out_p,
+                        d_recovered
+                    );
+                }
                 if (hipGetLastError() != hipSuccess) {
                     status = FELIX_HIP_ERR_RUNTIME;
                     break;
@@ -1056,8 +1331,12 @@ int rasterPipelineImpl(
                 num_ss * sizeof(uint8_t),
                 hipMemcpyDeviceToHost
             ) != hipSuccess ||
-            hipMemcpy(results_out->p, d_out_p, 6 * num_ss * sizeof(SolverT), hipMemcpyDeviceToHost) !=
-                hipSuccess) {
+            hipMemcpy(
+                results_out->p,
+                d_out_p,
+                num_params * num_ss * sizeof(SolverT),
+                hipMemcpyDeviceToHost
+            ) != hipSuccess) {
             status = FELIX_HIP_ERR_RUNTIME;
         }
         if (tm != nullptr && status == FELIX_HIP_OK) {
@@ -1191,6 +1470,42 @@ int felix_hip_smoke_fft_f64(
     double* roundtrip_out
 ) {
     return felix_hip::smokeFftImpl<double>(rows, cols, input, roundtrip_out);
+}
+
+int felix_hip_gaussian_filter_f32(
+    size_t width,
+    size_t height,
+    int32_t kernel_size,
+    double sigma,
+    const float* img_in,
+    float* img_out
+) {
+    return felix_hip::gaussianFilterHostImpl<float>(
+        width,
+        height,
+        kernel_size,
+        sigma,
+        img_in,
+        img_out
+    );
+}
+
+int felix_hip_gaussian_filter_f64(
+    size_t width,
+    size_t height,
+    int32_t kernel_size,
+    double sigma,
+    const double* img_in,
+    double* img_out
+) {
+    return felix_hip::gaussianFilterHostImpl<double>(
+        width,
+        height,
+        kernel_size,
+        sigma,
+        img_in,
+        img_out
+    );
 }
 
 int felix_hip_bspline_prefilter_f32(

@@ -44,10 +44,16 @@ pub fn RasterConfig(comptime T: type) type {
         gpu_chunk_size: i32 = 65536,
         fft_use_f32: bool = true,
         temporal_seeding: bool = false,
+        image_filter_kernel: i32 = 1,
+        interp_routine: i32 = 0,
+        corr_crit: i32 = 2,
+        shape_func: i32 = 1,
+        optimizer: i32 = 0,
         precision: T,
         threshold: T,
         fft_filter_threshold: T,
         fft_filter_corr_power: T,
+        image_filter_sigma: T = 0.0,
     };
 }
 
@@ -124,6 +130,41 @@ pub fn smokeFftRoundtrip(
     try checkStatus(status);
 }
 
+pub fn gaussianFilter(
+    comptime T: type,
+    width: usize,
+    height: usize,
+    kernel_size: i32,
+    sigma: f64,
+    img_in: []const T,
+    img_out: []T,
+) HipError!void {
+    const num_px = width * height;
+    if (img_in.len != num_px or img_out.len != num_px) {
+        return error.HipInvalidArgument;
+    }
+    const status = switch (T) {
+        f32 => hip_c.felix_hip_gaussian_filter_f32(
+            width,
+            height,
+            kernel_size,
+            sigma,
+            img_in.ptr,
+            img_out.ptr,
+        ),
+        f64 => hip_c.felix_hip_gaussian_filter_f64(
+            width,
+            height,
+            kernel_size,
+            sigma,
+            img_in.ptr,
+            img_out.ptr,
+        ),
+        else => @compileError("Unsupported Felix GPU floating-point type."),
+    };
+    try checkStatus(status);
+}
+
 pub fn bsplinePrefilter(
     comptime T: type,
     width: usize,
@@ -187,10 +228,16 @@ fn toCConfig(comptime T: type, comptime CCfgT: type, cfg: RasterConfig(T)) CCfgT
         .gpu_chunk_size = cfg.gpu_chunk_size,
         .fft_use_f32 = if (cfg.fft_use_f32) 1 else 0,
         .temporal_seeding = if (cfg.temporal_seeding) 1 else 0,
+        .image_filter_kernel = cfg.image_filter_kernel,
+        .interp_routine = cfg.interp_routine,
+        .corr_crit = cfg.corr_crit,
+        .shape_func = cfg.shape_func,
+        .optimizer = cfg.optimizer,
         .precision = cfg.precision,
         .threshold = cfg.threshold,
         .fft_filter_threshold = cfg.fft_filter_threshold,
         .fft_filter_corr_power = cfg.fft_filter_corr_power,
+        .image_filter_sigma = cfg.image_filter_sigma,
     };
 }
 
