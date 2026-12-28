@@ -18,5 +18,5 @@ This log tracks features from CPU Felix that have **not yet** been ported to the
 - [x] **Mixed-precision GPU mode** (e.g. `f32` image/interpolation with `f64` Hessian/accumulation): Implemented as `PrecisionMode.hybrid_solv_mixed` and verified in `test_gpu.zig`.
 - [ ] **Multi-frame persistent VRAM context**: Cache `hipfftHandle` plans and device buffers across frames in multi-frame sequences.
 
-## Precision Parity (`buildconfig.F`)
-- [ ] **Full CPU `buildconfig.F` conversion**: CPU `Bspline`, `Optimizer`, `Subset`, `MultiwindowPyramid`, and `ResultArrays` currently use `f64` directly in several modules rather than `buildconfig.F`. Convert remaining CPU paths to `buildconfig.F` as needed for full pure-`f32` CPU vs pure-`f32` GPU comparison.
+## Precision Parity (`PrecisionMode`)
+- [x] **Full CPU `PrecisionMode` support**: Replaced compile-time `buildconfig.F` with runtime `conf.precision_mode` dispatch (`correlate2dTyped(InterpF, SolverF, ...)` and `fftIsF32()`), supporting `.pure_f32`, `.pure_f64`, `.hybrid_fft_f32`, and `.hybrid_solv_mixed` on CPU and verified in `test_parity.zig`.
