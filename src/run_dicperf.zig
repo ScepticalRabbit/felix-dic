@@ -31,6 +31,7 @@ const CliArgs = struct {
     seed_x: ?i32 = null,
     seed_y: ?i32 = null,
     strategy: felix.CorrStrategy = .raster_simd,
+    seed_strategy: felix.SeedStrategy = .fft_multi_win,
 };
 
 fn parseStrategy(name: []const u8) !felix.CorrStrategy {
@@ -128,6 +129,15 @@ fn parseArgs(allocator: std.mem.Allocator, args: std.process.Args) !CliArgs {
         } else if (std.mem.eql(u8, arg, "--strategy")) {
             const val = iter.next() orelse return error.MissingArg;
             parsed.strategy = try parseStrategy(val);
+        } else if (std.mem.eql(u8, arg, "--seed-strategy")) {
+            const val = iter.next() orelse return error.MissingArg;
+            if (std.mem.eql(u8, val, "fft_multi_win")) {
+                parsed.seed_strategy = .fft_multi_win;
+            } else if (std.mem.eql(u8, val, "fft_multi_win_then_prev_frame")) {
+                parsed.seed_strategy = .fft_multi_win_then_prev_frame;
+            } else {
+                return error.UnknownSeedStrategy;
+            }
         }
     }
     return parsed;
@@ -302,7 +312,7 @@ pub fn main(init: std.process.Init) !void {
             .corr_crit = .znssd,
             .shape_func = .affine,
             .optimizer = .icgn,
-            .seed_strategy = .fft_multi_win,
+            .seed_strategy = cli.seed_strategy,
             .corr_strategy = cli.strategy,
             .gpu_profile_csv = cli.gpu_profile_csv,
             .threshold = 0.9,

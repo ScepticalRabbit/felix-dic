@@ -20,6 +20,7 @@ def bench_2d_felix(
     runs: int,
     subset_step: int,
     threads: int,
+    seed_strategy: str = "fft_multi_win",
     strategies: tuple[str, ...] = FELIX_STRATEGIES,
 ) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
@@ -35,6 +36,7 @@ def bench_2d_felix(
                     res_name=res_name,
                     frames=n_frames,
                     strategy=strat,
+                    seed_strategy=seed_strategy,
                     subset_step=subset_step,
                     threads=threads,
                 )
@@ -78,6 +80,11 @@ def main() -> None:
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--subset-step", type=int, default=15)
     parser.add_argument("--threads", type=int, default=8)
+    parser.add_argument(
+        "--seed-strategy",
+        choices=("fft_multi_win", "fft_multi_win_then_prev_frame"),
+        default="fft_multi_win",
+    )
     args = parser.parse_args()
 
     frames_map = {"5MPx": args.frames_5mpx, "24MPx": args.frames_24mpx}
@@ -87,6 +94,7 @@ def main() -> None:
         runs=args.runs,
         subset_step=args.subset_step,
         threads=args.threads,
+        seed_strategy=args.seed_strategy,
     )
 
 

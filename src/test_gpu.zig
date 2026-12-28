@@ -11,7 +11,7 @@ const felix_hip = @import("felix_hip");
 
 const F = felix_hip.F;
 
-const Ex04Meta = struct {
+const ExampleMeta = struct {
     width: usize,
     height: usize,
     ref: []const u8,
@@ -23,12 +23,43 @@ const Ex04Meta = struct {
     max_displacement: i32,
 };
 
-fn evalSyntheticTexture(xx: f64, yy: f64) f64 {
+const ParityStats = struct {
+    total_entries: usize = 0,
+    cpu_valid: usize = 0,
+    gpu_valid: usize = 0,
+    both_valid: usize = 0,
+    max_du: f64 = 0.0,
+    max_dv: f64 = 0.0,
+    mean_du: f64 = 0.0,
+    mean_dv: f64 = 0.0,
+    max_dcost: f64 = 0.0,
+    mean_dcost: f64 = 0.0,
+};
+
+fn loadExampleMeta(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    meta_path: []const u8,
+) !std.json.Parsed(ExampleMeta) {
+    const meta_bytes = try std.Io.Dir.cwd().readFileAlloc(
+        io,
+        meta_path,
+        allocator,
+        .limited(1024 * 1024),
+    );
+    defer allocator.free(meta_bytes);
+    return std.json.parseFromSlice(ExampleMeta, allocator, meta_bytes, .{
+        .allocate = .alloc_always,
+    });
+}
+
+fn evalSyntheticTexture(coord_x: f64, coord_y: f64) f64 {
     return 128.0 +
-        35.0 * @sin(xx * 0.27 + yy * 0.13) +
-        25.0 * @cos(xx * 0.19 - yy * 0.31) +
-        20.0 * @sin(xx * 0.43 - yy * 0.23) * @cos(xx * 0.11 + yy * 0.37) +
-        15.0 * @sin(xx * 0.61 + yy * 0.53);
+        35.0 * @sin(coord_x * 0.27 + coord_y * 0.13) +
+        25.0 * @cos(coord_x * 0.19 - coord_y * 0.31) +
+        20.0 * @sin(coord_x * 0.43 - coord_y * 0.23) *
+            @cos(coord_x * 0.11 + coord_y * 0.37) +
+        15.0 * @sin(coord_x * 0.61 + coord_y * 0.53);
 }
 
 fn makeSyntheticPair(
@@ -61,45 +92,129 @@ fn makeSyntheticPair(
     };
 }
 
-const ParityStats = struct {
-    num_ss: usize = 0,
-    cpu_valid: usize = 0,
-    gpu_valid: usize = 0,
-    both_valid: usize = 0,
-    max_du: f64 = 0.0,
-    max_dv: f64 = 0.0,
-    mean_du: f64 = 0.0,
-    mean_dv: f64 = 0.0,
-    max_dcost: f64 = 0.0,
-};
+fn makeSyntheticAffinePair(
+    allocator: std.mem.Allocator,
+    width: usize,
+    height: usize,
+    shift_u: f64,
+    shift_v: f64,
+    du_dx: f64,
+    du_dy: f64,
+    dv_dx: f64,
+    dv_dy: f64,
+    intensity_scale: f64,
+    intensity_offset: f64,
+) ![2]felix.Image {
+    const num_px = width * height;
+    const ref_buf = try allocator.alloc(f64, num_px);
+    const def_buf = allocator.alloc(f64, num_px) catch |err| {
+        allocator.free(ref_buf);
+        return err;
+    };
 
-fn compareDicResults(cpu: *const felix.DicResults, gpu: *const felix.DicResults) ParityStats {
-    var stats = ParityStats{ .num_ss = cpu.num_ss };
+    const cx: f64 = @as(f64, @floatFromInt(width)) * 0.5;
+    const cy: f64 = @as(f64, @floatFromInt(height)) * 0.5;
+    const a11 = 1.0 + du_dx;
+    const a12 = du_dy;
+    const a21 = dv_dx;
+    const a22 = 1.0 + dv_dy;
+    const det = a11 * a22 - a12 * a21;
+    const inv11 = a22 / det;
+    const inv12 = -a12 / det;
+    const inv21 = -a21 / det;
+    const inv22 = a11 / det;
+
+    for (0..height) |yy| {
+        const yf: f64 = @floatFromInt(yy);
+        for (0..width) |xx| {
+            const xf: f64 = @floatFromInt(xx);
+            const idx = yy * width + xx;
+            ref_buf[idx] = evalSyntheticTexture(xf, yf);
+
+            const dx_def = (xf - cx) - shift_u;
+            const dy_def = (yf - cy) - shift_v;
+            const x_ref = cx + inv11 * dx_def + inv12 * dy_def;
+            const y_ref = cy + inv21 * dx_def + inv22 * dy_def;
+            const val = evalSyntheticTexture(x_ref, y_ref);
+            def_buf[idx] = intensity_scale * val + intensity_offset;
+        }
+    }
+
+    return .{
+        .{ .width = width, .height = height, .data = .{ .f64 = ref_buf } },
+        .{ .width = width, .height = height, .data = .{ .f64 = def_buf } },
+    };
+}
+
+fn compareDicResults(
+    cpu: *const felix.DicResults,
+    gpu: *const felix.DicResults,
+) ParityStats {
+    std.debug.assert(cpu.num_frames == gpu.num_frames);
+    std.debug.assert(cpu.num_ss == gpu.num_ss);
+    const total = cpu.num_frames * cpu.num_ss;
+    var stats = ParityStats{ .total_entries = total };
     var sum_du: f64 = 0.0;
     var sum_dv: f64 = 0.0;
-    for (0..cpu.num_ss) |ii| {
-        const cv = std.math.isFinite(cpu.u[ii]) and std.math.isFinite(cpu.v[ii]);
-        const gv = std.math.isFinite(gpu.u[ii]) and std.math.isFinite(gpu.v[ii]);
-        if (cv) stats.cpu_valid += 1;
-        if (gv) stats.gpu_valid += 1;
-        if (cv and gv) {
+    var sum_dcost: f64 = 0.0;
+
+    for (0..total) |ii| {
+        const cpu_ok = std.math.isFinite(cpu.u[ii]) and std.math.isFinite(cpu.v[ii]);
+        const gpu_ok = std.math.isFinite(gpu.u[ii]) and std.math.isFinite(gpu.v[ii]);
+        if (cpu_ok) {
+            stats.cpu_valid += 1;
+        }
+        if (gpu_ok) {
+            stats.gpu_valid += 1;
+        }
+        if (cpu_ok and gpu_ok) {
             stats.both_valid += 1;
             const du = @abs(cpu.u[ii] - gpu.u[ii]);
             const dv = @abs(cpu.v[ii] - gpu.v[ii]);
-            const dc = @abs(cpu.cost[ii] - gpu.cost[ii]);
+            const dcost = @abs(cpu.cost[ii] - gpu.cost[ii]);
             sum_du += du;
             sum_dv += dv;
-            if (du > stats.max_du) stats.max_du = du;
-            if (dv > stats.max_dv) stats.max_dv = dv;
-            if (dc > stats.max_dcost) stats.max_dcost = dc;
+            sum_dcost += dcost;
+            if (du > stats.max_du) {
+                stats.max_du = du;
+            }
+            if (dv > stats.max_dv) {
+                stats.max_dv = dv;
+            }
+            if (dcost > stats.max_dcost) {
+                stats.max_dcost = dcost;
+            }
         }
     }
+
     if (stats.both_valid > 0) {
         const denom: f64 = @floatFromInt(stats.both_valid);
         stats.mean_du = sum_du / denom;
         stats.mean_dv = sum_dv / denom;
+        stats.mean_dcost = sum_dcost / denom;
     }
     return stats;
+}
+
+fn printParityStats(label: []const u8, stats: ParityStats) void {
+    std.debug.print(
+        "[test-gpu {s}] {s}: total={d}, cpu_valid={d}, gpu_valid={d}, both={d}, " ++
+            "mean_du={e:.3}, mean_dv={e:.3}, max_du={e:.3}, max_dv={e:.3}, " ++
+            "mean_dcost={e:.3}\n",
+        .{
+            @typeName(F),
+            label,
+            stats.total_entries,
+            stats.cpu_valid,
+            stats.gpu_valid,
+            stats.both_valid,
+            stats.mean_du,
+            stats.mean_dv,
+            stats.max_du,
+            stats.max_dv,
+            stats.mean_dcost,
+        },
+    );
 }
 
 test "hip_smoke_add" {
@@ -181,14 +296,20 @@ test "hip_bspline_prefilter_parity" {
     const cpu_coeff = try allocator.alloc(f64, padded_w * padded_h);
     defer allocator.free(cpu_coeff);
     for (0..padded_h) |yy| {
-        const sy: usize = @intCast(
-            std.math.clamp(@as(isize, @intCast(yy)) - 2, 0, @as(isize, @intCast(height - 1))),
+        const clamped_y = std.math.clamp(
+            @as(isize, @intCast(yy)) - 2,
+            0,
+            @as(isize, @intCast(height - 1)),
         );
+        const src_y: usize = @intCast(clamped_y);
         for (0..padded_w) |xx| {
-            const sx: usize = @intCast(
-                std.math.clamp(@as(isize, @intCast(xx)) - 2, 0, @as(isize, @intCast(width - 1))),
+            const clamped_x = std.math.clamp(
+                @as(isize, @intCast(xx)) - 2,
+                0,
+                @as(isize, @intCast(width - 1)),
             );
-            cpu_coeff[yy * padded_w + xx] = img_f64[sy * width + sx];
+            const src_x: usize = @intCast(clamped_x);
+            cpu_coeff[yy * padded_w + xx] = img_f64[src_y * width + src_x];
         }
     }
     const pole: f64 = @sqrt(3.0) - 2.0;
@@ -206,7 +327,9 @@ test "hip_bspline_prefilter_parity" {
         var xx: usize = padded_w - 2;
         while (true) : (xx -= 1) {
             row[xx] = pole * (row[xx + 1] - row[xx]);
-            if (xx == 0) break;
+            if (xx == 0) {
+                break;
+            }
         }
     }
     for (0..padded_w) |xx| {
@@ -221,14 +344,16 @@ test "hip_bspline_prefilter_parity" {
         while (true) : (yy -= 1) {
             cpu_coeff[yy * padded_w + xx] = pole *
                 (cpu_coeff[(yy + 1) * padded_w + xx] - cpu_coeff[yy * padded_w + xx]);
-            if (yy == 0) break;
+            if (yy == 0) {
+                break;
+            }
         }
     }
 
     const tol: f64 = if (F == f32) 1e-3 else 1e-11;
     for (0..(padded_w * padded_h)) |ii| {
-        const gpu_v: f64 = @floatCast(gpu_coeff[ii]);
-        try std.testing.expectApproxEqAbs(cpu_coeff[ii], gpu_v, tol);
+        const gpu_val: f64 = @floatCast(gpu_coeff[ii]);
+        try std.testing.expectApproxEqAbs(cpu_coeff[ii], gpu_val, tol);
     }
 }
 
@@ -263,38 +388,36 @@ test "hip_synthetic_rigid_raster_and_repair_parity" {
 
     var cpu_raster_conf = base_conf;
     cpu_raster_conf.corr_strategy = .raster;
-    var cpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, cpu_raster_conf);
+    var cpu_res = try felix.correlate2dImages(
+        allocator,
+        io,
+        &imgs,
+        roi.mask,
+        cpu_raster_conf,
+    );
     defer felix.deinitDicResults(allocator, &cpu_res);
 
     var gpu_raster_conf = base_conf;
     gpu_raster_conf.corr_strategy = .raster_gpu;
-    var gpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, gpu_raster_conf);
+    var gpu_res = try felix.correlate2dImages(
+        allocator,
+        io,
+        &imgs,
+        roi.mask,
+        gpu_raster_conf,
+    );
     defer felix.deinitDicResults(allocator, &gpu_res);
 
     const stats = compareDicResults(&cpu_res, &gpu_res);
-    std.debug.print(
-        "\n[test-gpu {s}] synthetic rigid raster: num_ss={d}, cpu_valid={d}, gpu_valid={d}, " ++
-            "both={d}, mean_du={e:.3}, mean_dv={e:.3}, max_du={e:.3}, max_dv={e:.3}\n",
-        .{
-            @typeName(F),
-            stats.num_ss,
-            stats.cpu_valid,
-            stats.gpu_valid,
-            stats.both_valid,
-            stats.mean_du,
-            stats.mean_dv,
-            stats.max_du,
-            stats.max_dv,
-        },
-    );
+    printParityStats("synthetic rigid raster", stats);
     try std.testing.expect(stats.both_valid > 0);
     try std.testing.expectEqual(stats.cpu_valid, stats.gpu_valid);
 
-    // IC-GN stopping precision is 1e-3; allow 1e-4 (f64) / 1e-3 (f32) max diff.
     const tol_disp: f64 = if (F == f32) 1e-3 else 1e-4;
-    const tol_gt: f64 = if (F == f32) 5e-3 else 5e-3;
+    const tol_gt: f64 = 5e-3;
     try std.testing.expect(stats.max_du < tol_disp);
     try std.testing.expect(stats.max_dv < tol_disp);
+    try std.testing.expect(stats.max_dcost < tol_disp);
     for (0..gpu_res.num_ss) |ii| {
         if (std.math.isFinite(gpu_res.u[ii])) {
             try std.testing.expectApproxEqAbs(shift_u, gpu_res.u[ii], tol_gt);
@@ -304,7 +427,13 @@ test "hip_synthetic_rigid_raster_and_repair_parity" {
 
     var gpu_repair_conf = base_conf;
     gpu_repair_conf.corr_strategy = .raster_repair_gpu;
-    var gpu_rep = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, gpu_repair_conf);
+    var gpu_rep = try felix.correlate2dImages(
+        allocator,
+        io,
+        &imgs,
+        roi.mask,
+        gpu_repair_conf,
+    );
     defer felix.deinitDicResults(allocator, &gpu_rep);
 
     const rep_stats = compareDicResults(&cpu_res, &gpu_rep);
@@ -313,109 +442,171 @@ test "hip_synthetic_rigid_raster_and_repair_parity" {
     try std.testing.expect(rep_stats.max_dv < tol_disp);
 }
 
-test "hip_dic_challenge_raster_and_repair_parity" {
+test "hip_synthetic_affine_intensity_and_filter_parity" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
 
-    const meta_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        io,
-        "data/examples/ex04_dic_challenge/meta.json",
-        allocator,
-        .limited(1024 * 1024),
-    );
-    defer allocator.free(meta_bytes);
+    const width: usize = 160;
+    const height: usize = 160;
+    const shift_u: f64 = 2.3;
+    const shift_v: f64 = -1.7;
+    const du_dx: f64 = 0.03;
+    const du_dy: f64 = -0.02;
+    const dv_dx: f64 = 0.015;
+    const dv_dy: f64 = -0.025;
 
-    const parsed = try std.json.parseFromSlice(Ex04Meta, allocator, meta_bytes, .{});
-    defer parsed.deinit();
-    const meta = parsed.value;
-
-    var roi = try felix.loadRawRoiMask(
+    var imgs = try makeSyntheticAffinePair(
         allocator,
-        io,
-        meta.roi_mask,
-        meta.width,
-        meta.height,
+        width,
+        height,
+        shift_u,
+        shift_v,
+        du_dx,
+        du_dy,
+        dv_dx,
+        dv_dy,
+        0.75,
+        28.0,
     );
+    defer felix.deinitImage(allocator, &imgs[0]);
+    defer felix.deinitImage(allocator, &imgs[1]);
+
+    var roi = try felix.initRectRoiMask(allocator, width, height, 24, 24, 24, 24);
     defer felix.deinitRoiMask(allocator, &roi);
 
-    const paths = [_][]const u8{ meta.ref, meta.def[0] };
-    const base_conf = felix.Config{
-        .subset_size = meta.subset_size,
-        .subset_step = meta.subset_step,
-        .max_disp = meta.max_displacement,
-        .corr_crit = .znssd,
-        .shape_func = .affine,
-        .optimizer = .icgn,
-        .interp_routine = .bspline,
-        .seed_strategy = .fft_multi_win,
-        .fft_precision = if (F == f32) .f32 else .f64,
+    const Case = struct {
+        label: []const u8,
+        filter_kernel: i32,
+        fft_filter: bool,
+    };
+    const cases = [_]Case{
+        .{ .label = "affine+znssd raw+fft_filter=on", .filter_kernel = 1, .fft_filter = true },
+        .{
+            .label = "affine+znssd gauss5+fft_filter=off",
+            .filter_kernel = 5,
+            .fft_filter = false,
+        },
     };
 
-    var cpu_r_conf = base_conf;
-    cpu_r_conf.corr_strategy = .raster;
-    var cpu_r = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, cpu_r_conf);
-    defer felix.deinitDicResults(allocator, &cpu_r);
+    const tol_disp: f64 = if (F == f32) 2e-3 else 2e-4;
+    const tol_cost: f64 = if (F == f32) 1e-3 else 1e-4;
 
-    var gpu_r_conf = base_conf;
-    gpu_r_conf.corr_strategy = .raster_gpu;
-    var gpu_r = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, gpu_r_conf);
-    defer felix.deinitDicResults(allocator, &gpu_r);
+    for (cases) |tc| {
+        const base_conf = felix.Config{
+            .subset_size = 21,
+            .subset_step = 10,
+            .max_disp = 12,
+            .corr_crit = .znssd,
+            .shape_func = .affine,
+            .optimizer = .icgn,
+            .interp_routine = .bspline,
+            .seed_strategy = .fft_multi_win,
+            .image_filter_kernel = tc.filter_kernel,
+            .image_filter_sigma = 1.0,
+            .fft_precision = if (F == f32) .f32 else .f64,
+            .multiwindow = .{ .fft_filter = tc.fft_filter },
+        };
 
-    const r_stats = compareDicResults(&cpu_r, &gpu_r);
-    std.debug.print(
-        "\n[test-gpu {s}] DIC Challenge raster: num_ss={d}, cpu_valid={d}, gpu_valid={d}, " ++
-            "both={d}, mean_du={e:.3}, mean_dv={e:.3}, max_du={e:.3}, max_dv={e:.3}\n",
-        .{
-            @typeName(F),
-            r_stats.num_ss,
-            r_stats.cpu_valid,
-            r_stats.gpu_valid,
-            r_stats.both_valid,
-            r_stats.mean_du,
-            r_stats.mean_dv,
-            r_stats.max_du,
-            r_stats.max_dv,
-        },
-    );
+        var cpu_conf = base_conf;
+        cpu_conf.corr_strategy = .raster;
+        var cpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, cpu_conf);
+        defer felix.deinitDicResults(allocator, &cpu_res);
 
-    const mean_tol: f64 = if (F == f32) 2e-3 else 1e-4;
-    try std.testing.expect(r_stats.both_valid > 0);
-    try std.testing.expect(r_stats.mean_du < mean_tol);
-    try std.testing.expect(r_stats.mean_dv < mean_tol);
+        var gpu_conf = base_conf;
+        gpu_conf.corr_strategy = .raster_gpu;
+        var gpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, gpu_conf);
+        defer felix.deinitDicResults(allocator, &gpu_res);
 
-    // Compare .raster_repair (CPU) vs .raster_repair_gpu (GPU).
-    // Note: CPU .raster_repair uses OptimizerSimd (which currently uses f64 unless F==f32).
-    var cpu_rep_conf = base_conf;
-    cpu_rep_conf.corr_strategy = .raster_repair;
-    var cpu_rep = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, cpu_rep_conf);
-    defer felix.deinitDicResults(allocator, &cpu_rep);
+        const stats = compareDicResults(&cpu_res, &gpu_res);
+        printParityStats(tc.label, stats);
+        try std.testing.expect(stats.both_valid > 0);
+        try std.testing.expectEqual(stats.cpu_valid, stats.gpu_valid);
+        try std.testing.expect(stats.max_du < tol_disp);
+        try std.testing.expect(stats.max_dv < tol_disp);
+        try std.testing.expect(stats.max_dcost < tol_cost);
+    }
+}
 
-    var gpu_rep_conf = base_conf;
-    gpu_rep_conf.corr_strategy = .raster_repair_gpu;
-    var gpu_rep = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, gpu_rep_conf);
-    defer felix.deinitDicResults(allocator, &gpu_rep);
+test "hip_synthetic_out_of_frame_and_chunking_parity" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
 
-    const rep_stats = compareDicResults(&cpu_rep, &gpu_rep);
-    std.debug.print(
-        "[test-gpu {s}] DIC Challenge raster_repair: num_ss={d}, cpu_valid={d}, gpu_valid={d}, " ++
-            "both={d}, mean_du={e:.3}, mean_dv={e:.3}, max_du={e:.3}, max_dv={e:.3}\n",
-        .{
-            @typeName(F),
-            rep_stats.num_ss,
-            rep_stats.cpu_valid,
-            rep_stats.gpu_valid,
-            rep_stats.both_valid,
-            rep_stats.mean_du,
-            rep_stats.mean_dv,
-            rep_stats.max_du,
-            rep_stats.max_dv,
-        },
-    );
+    const width: usize = 140;
+    const height: usize = 140;
+    const shift_u: f64 = 12.5;
+    const shift_v: f64 = -8.25;
 
-    try std.testing.expect(rep_stats.both_valid > 0);
-    try std.testing.expect(rep_stats.gpu_valid >= r_stats.gpu_valid);
-    try std.testing.expect(rep_stats.mean_du < mean_tol);
-    try std.testing.expect(rep_stats.mean_dv < mean_tol);
+    var imgs = try makeSyntheticPair(allocator, width, height, shift_u, shift_v);
+    defer felix.deinitImage(allocator, &imgs[0]);
+    defer felix.deinitImage(allocator, &imgs[1]);
+
+    // Thin border so subsets near the right/top edge deform out of frame.
+    var roi = try felix.initRectRoiMask(allocator, width, height, 6, 6, 6, 6);
+    defer felix.deinitRoiMask(allocator, &roi);
+
+    const policies = [_]felix.OutOfFramePolicy{
+        .none,
+        .skip_centre,
+        .skip_full_subset,
+    };
+    const mean_tol: f64 = if (F == f32) 2e-3 else 2e-4;
+
+    for (policies) |policy| {
+        const base_conf = felix.Config{
+            .subset_size = 17,
+            .subset_step = 8,
+            .max_disp = 16,
+            .corr_crit = .znssd,
+            .shape_func = .affine,
+            .optimizer = .icgn,
+            .interp_routine = .bspline,
+            .seed_strategy = .fft_multi_win,
+            .out_of_frame = policy,
+            .image_filter_kernel = 1,
+            .fft_precision = if (F == f32) .f32 else .f64,
+        };
+
+        var cpu_conf = base_conf;
+        cpu_conf.corr_strategy = .raster;
+        var cpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, cpu_conf);
+        defer felix.deinitDicResults(allocator, &cpu_res);
+
+        var gpu_auto_conf = base_conf;
+        gpu_auto_conf.corr_strategy = .raster_gpu;
+        gpu_auto_conf.gpu_chunking = .auto;
+        var gpu_auto = try felix.correlate2dImages(
+            allocator,
+            io,
+            &imgs,
+            roi.mask,
+            gpu_auto_conf,
+        );
+        defer felix.deinitDicResults(allocator, &gpu_auto);
+
+        const stats = compareDicResults(&cpu_res, &gpu_auto);
+        printParityStats(@tagName(policy), stats);
+        try std.testing.expect(stats.both_valid > 0);
+        try std.testing.expect(stats.mean_du < mean_tol);
+        try std.testing.expect(stats.mean_dv < mean_tol);
+
+        if (policy == .skip_centre) {
+            var gpu_off_conf = gpu_auto_conf;
+            gpu_off_conf.gpu_chunking = .off;
+            var gpu_off = try felix.correlate2dImages(
+                allocator,
+                io,
+                &imgs,
+                roi.mask,
+                gpu_off_conf,
+            );
+            defer felix.deinitDicResults(allocator, &gpu_off);
+
+            const chunk_stats = compareDicResults(&gpu_auto, &gpu_off);
+            try std.testing.expectEqual(chunk_stats.cpu_valid, chunk_stats.gpu_valid);
+            try std.testing.expect(chunk_stats.max_du < 1e-12);
+            try std.testing.expect(chunk_stats.max_dv < 1e-12);
+        }
+    }
 }
 
 test "hip_sparse_repair_wave_recovery" {
@@ -439,7 +630,6 @@ test "hip_sparse_repair_wave_recovery" {
             const xf: f64 = @floatFromInt(xx);
             const idx = yy * width + xx;
             ref_buf[idx] = evalSyntheticTexture(xf, yf);
-            // Invert u(x_ref) = 0.08 * x_ref => x_def = 1.08 * x_ref => x_ref = x_def / 1.08
             const x_ref = xf / 1.08;
             def_buf[idx] = evalSyntheticTexture(x_ref, yf);
         }
@@ -484,28 +674,379 @@ test "hip_sparse_repair_wave_recovery" {
 
     var r_valid: usize = 0;
     for (0..gpu_r.num_ss) |ii| {
-        if (std.math.isFinite(gpu_r.u[ii])) r_valid += 1;
+        if (std.math.isFinite(gpu_r.u[ii])) {
+            r_valid += 1;
+        }
     }
     const rep_stats = compareDicResults(&cpu_rep, &gpu_rep);
-    std.debug.print(
-        "[test-gpu {s}] sparse repair wave: num_ss={d}, raster_valid={d}, " ++
-            "repair_gpu_valid={d}, repair_cpu_valid={d}, mean_du={e:.3}, mean_dv={e:.3}\n",
-        .{
-            @typeName(F),
-            gpu_r.num_ss,
-            r_valid,
-            rep_stats.gpu_valid,
-            rep_stats.cpu_valid,
-            rep_stats.mean_du,
-            rep_stats.mean_dv,
-        },
-    );
+    printParityStats("sparse repair wave", rep_stats);
     try std.testing.expect(r_valid < gpu_r.num_ss);
     try std.testing.expect(rep_stats.gpu_valid > r_valid);
     try std.testing.expectEqual(rep_stats.cpu_valid, rep_stats.gpu_valid);
-    // CPU .raster_repair uses OptimizerSimd (absolute xtol) vs GPU relative xtol,
-    // both with stopping precision 1e-3.
     const tol: f64 = if (F == f32) 2e-3 else 1e-3;
     try std.testing.expect(rep_stats.mean_du < tol);
     try std.testing.expect(rep_stats.mean_dv < tol);
+}
+
+test "hip_plate_with_hole_multiframe_raster_and_repair_parity" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const parsed = try loadExampleMeta(
+        allocator,
+        io,
+        "data/examples/ex02_plate_with_hole/meta.json",
+    );
+    defer parsed.deinit();
+    const meta = parsed.value;
+
+    var roi = try felix.loadRawRoiMask(
+        allocator,
+        io,
+        meta.roi_mask,
+        meta.width,
+        meta.height,
+    );
+    defer felix.deinitRoiMask(allocator, &roi);
+
+    // Exercise reference caching + multi-frame VRAM workspace across zero and peak load.
+    const paths = [_][]const u8{
+        meta.ref,
+        meta.def[0],
+        meta.def[meta.def.len - 1],
+    };
+
+    const base_conf = felix.Config{
+        .subset_size = meta.subset_size,
+        .subset_step = meta.subset_step,
+        .max_disp = meta.max_displacement,
+        .corr_crit = .znssd,
+        .shape_func = .affine,
+        .optimizer = .icgn,
+        .interp_routine = .bspline,
+        .seed_strategy = .fft_multi_win,
+        .fft_precision = if (F == f32) .f32 else .f64,
+    };
+
+    var cpu_r_conf = base_conf;
+    cpu_r_conf.corr_strategy = .raster;
+    var cpu_r = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, cpu_r_conf);
+    defer felix.deinitDicResults(allocator, &cpu_r);
+
+    var gpu_r_conf = base_conf;
+    gpu_r_conf.corr_strategy = .raster_gpu;
+    var gpu_r = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, gpu_r_conf);
+    defer felix.deinitDicResults(allocator, &gpu_r);
+
+    const r_stats = compareDicResults(&cpu_r, &gpu_r);
+    printParityStats("plate_with_hole (2 frames) raster", r_stats);
+
+    const mean_tol: f64 = if (F == f32) 2e-3 else 2e-4;
+    const cost_tol: f64 = if (F == f32) 1e-3 else 1e-4;
+    try std.testing.expectEqual(@as(usize, 2), gpu_r.num_frames);
+    try std.testing.expect(r_stats.both_valid > 0);
+    try std.testing.expect(r_stats.mean_du < mean_tol);
+    try std.testing.expect(r_stats.mean_dv < mean_tol);
+    try std.testing.expect(r_stats.mean_dcost < cost_tol);
+
+    var cpu_rep_conf = base_conf;
+    cpu_rep_conf.corr_strategy = .raster_repair;
+    var cpu_rep = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, cpu_rep_conf);
+    defer felix.deinitDicResults(allocator, &cpu_rep);
+
+    var gpu_rep_conf = base_conf;
+    gpu_rep_conf.corr_strategy = .raster_repair_gpu;
+    var gpu_rep = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, gpu_rep_conf);
+    defer felix.deinitDicResults(allocator, &gpu_rep);
+
+    const rep_stats = compareDicResults(&cpu_rep, &gpu_rep);
+    printParityStats("plate_with_hole (2 frames) raster_repair", rep_stats);
+    try std.testing.expect(rep_stats.both_valid > 0);
+    try std.testing.expect(rep_stats.gpu_valid >= r_stats.gpu_valid);
+    try std.testing.expect(rep_stats.mean_du < mean_tol);
+    try std.testing.expect(rep_stats.mean_dv < mean_tol);
+    try std.testing.expect(rep_stats.mean_dcost < cost_tol);
+}
+
+test "hip_plate_with_hole_temporal_seeding_and_partial_subset_parity" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const parsed = try loadExampleMeta(
+        allocator,
+        io,
+        "data/examples/ex02_plate_with_hole/meta.json",
+    );
+    defer parsed.deinit();
+    const meta = parsed.value;
+
+    var roi = try felix.loadRawRoiMask(
+        allocator,
+        io,
+        meta.roi_mask,
+        meta.width,
+        meta.height,
+    );
+    defer felix.deinitRoiMask(allocator, &roi);
+
+    const paths = [_][]const u8{
+        meta.ref,
+        meta.def[0],
+        meta.def[5],
+        meta.def[meta.def.len - 1],
+    };
+
+    const base_conf = felix.Config{
+        .subset_size = meta.subset_size,
+        .subset_step = meta.subset_step,
+        .partial_subset = 0.7,
+        .max_disp = meta.max_displacement,
+        .corr_crit = .znssd,
+        .shape_func = .affine,
+        .optimizer = .icgn,
+        .interp_routine = .bspline,
+        .seed_strategy = .fft_multi_win_then_prev_frame,
+        .fft_precision = if (F == f32) .f32 else .f64,
+    };
+
+    var cpu_conf = base_conf;
+    cpu_conf.corr_strategy = .raster_repair;
+    var cpu_res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, cpu_conf);
+    defer felix.deinitDicResults(allocator, &cpu_res);
+
+    var gpu_conf = base_conf;
+    gpu_conf.corr_strategy = .raster_repair_gpu;
+    var gpu_res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, gpu_conf);
+    defer felix.deinitDicResults(allocator, &gpu_res);
+
+    const stats = compareDicResults(&cpu_res, &gpu_res);
+    printParityStats("plate_with_hole temporal+partial=0.7", stats);
+    const mean_tol: f64 = if (F == f32) 2e-3 else 2e-4;
+    try std.testing.expectEqual(@as(usize, 3), gpu_res.num_frames);
+    try std.testing.expect(stats.both_valid > 0);
+    try std.testing.expect(stats.mean_du < mean_tol);
+    try std.testing.expect(stats.mean_dv < mean_tol);
+}
+
+test "hip_dic_challenge_raster_and_repair_parity" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const parsed = try loadExampleMeta(
+        allocator,
+        io,
+        "data/examples/ex04_dic_challenge/meta.json",
+    );
+    defer parsed.deinit();
+    const meta = parsed.value;
+
+    var roi = try felix.loadRawRoiMask(
+        allocator,
+        io,
+        meta.roi_mask,
+        meta.width,
+        meta.height,
+    );
+    defer felix.deinitRoiMask(allocator, &roi);
+
+    const paths = [_][]const u8{ meta.ref, meta.def[0] };
+    const base_conf = felix.Config{
+        .subset_size = meta.subset_size,
+        .subset_step = meta.subset_step,
+        .max_disp = meta.max_displacement,
+        .corr_crit = .znssd,
+        .shape_func = .affine,
+        .optimizer = .icgn,
+        .interp_routine = .bspline,
+        .seed_strategy = .fft_multi_win,
+        .fft_precision = if (F == f32) .f32 else .f64,
+    };
+
+    var cpu_r_conf = base_conf;
+    cpu_r_conf.corr_strategy = .raster;
+    var cpu_r = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, cpu_r_conf);
+    defer felix.deinitDicResults(allocator, &cpu_r);
+
+    var gpu_r_conf = base_conf;
+    gpu_r_conf.corr_strategy = .raster_gpu;
+    var gpu_r = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, gpu_r_conf);
+    defer felix.deinitDicResults(allocator, &gpu_r);
+
+    const r_stats = compareDicResults(&cpu_r, &gpu_r);
+    printParityStats("DIC Challenge 2.0 raster", r_stats);
+
+    const mean_tol: f64 = if (F == f32) 2e-3 else 1e-4;
+    const cost_tol: f64 = if (F == f32) 1e-3 else 1e-4;
+    try std.testing.expect(r_stats.both_valid > 0);
+    try std.testing.expect(r_stats.mean_du < mean_tol);
+    try std.testing.expect(r_stats.mean_dv < mean_tol);
+    try std.testing.expect(r_stats.mean_dcost < cost_tol);
+
+    var cpu_rep_conf = base_conf;
+    cpu_rep_conf.corr_strategy = .raster_repair;
+    var cpu_rep = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, cpu_rep_conf);
+    defer felix.deinitDicResults(allocator, &cpu_rep);
+
+    var gpu_rep_conf = base_conf;
+    gpu_rep_conf.corr_strategy = .raster_repair_gpu;
+    var gpu_rep = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, gpu_rep_conf);
+    defer felix.deinitDicResults(allocator, &gpu_rep);
+
+    const rep_stats = compareDicResults(&cpu_rep, &gpu_rep);
+    printParityStats("DIC Challenge 2.0 raster_repair", rep_stats);
+    try std.testing.expect(rep_stats.both_valid > 0);
+    try std.testing.expect(rep_stats.gpu_valid >= r_stats.gpu_valid);
+    try std.testing.expect(rep_stats.mean_du < mean_tol);
+    try std.testing.expect(rep_stats.mean_dv < mean_tol);
+    try std.testing.expect(rep_stats.mean_dcost < cost_tol);
+}
+
+test "hip_dic_challenge_fft_precision_modes_parity" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const parsed = try loadExampleMeta(
+        allocator,
+        io,
+        "data/examples/ex04_dic_challenge/meta.json",
+    );
+    defer parsed.deinit();
+    const meta = parsed.value;
+
+    var roi = try felix.loadRawRoiMask(
+        allocator,
+        io,
+        meta.roi_mask,
+        meta.width,
+        meta.height,
+    );
+    defer felix.deinitRoiMask(allocator, &roi);
+
+    const paths = [_][]const u8{ meta.ref, meta.def[0] };
+    const cpu_conf = felix.Config{
+        .subset_size = meta.subset_size,
+        .subset_step = meta.subset_step,
+        .max_disp = meta.max_displacement,
+        .corr_crit = .znssd,
+        .shape_func = .affine,
+        .optimizer = .icgn,
+        .interp_routine = .bspline,
+        .seed_strategy = .fft_multi_win,
+        .corr_strategy = .raster_repair,
+        .fft_precision = .f64,
+    };
+    var cpu_res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, cpu_conf);
+    defer felix.deinitDicResults(allocator, &cpu_res);
+
+    // Explicitly exercise both fft_precision=.f32 (f32 GPU path) and .f64 (f64 GPU path).
+    const fft_modes = [_]felix.FftPrecision{ .f32, .f64 };
+    for (fft_modes) |mode| {
+        var gpu_conf = cpu_conf;
+        gpu_conf.corr_strategy = .raster_repair_gpu;
+        gpu_conf.fft_precision = mode;
+        var gpu_res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, gpu_conf);
+        defer felix.deinitDicResults(allocator, &gpu_res);
+
+        const stats = compareDicResults(&cpu_res, &gpu_res);
+        const label = if (mode == .f32)
+            "DIC Challenge 2.0 fft_precision=f32"
+        else
+            "DIC Challenge 2.0 fft_precision=f64";
+        printParityStats(label, stats);
+
+        const mean_tol: f64 = if (F == f32 or mode == .f32) 2e-3 else 1e-4;
+        try std.testing.expect(stats.both_valid > 0);
+        if (F == f64) {
+            try std.testing.expectEqual(stats.cpu_valid, stats.gpu_valid);
+        } else {
+            try std.testing.expect(stats.gpu_valid >= stats.cpu_valid);
+        }
+        try std.testing.expect(stats.mean_du < mean_tol);
+        try std.testing.expect(stats.mean_dv < mean_tol);
+    }
+}
+
+test "hip_unsupported_config_errors" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const width: usize = 64;
+    const height: usize = 64;
+    var imgs = try makeSyntheticPair(allocator, width, height, 1.0, -1.0);
+    defer felix.deinitImage(allocator, &imgs[0]);
+    defer felix.deinitImage(allocator, &imgs[1]);
+
+    var roi = try felix.initRectRoiMask(allocator, width, height, 10, 10, 10, 10);
+    defer felix.deinitRoiMask(allocator, &roi);
+
+    const base_conf = felix.Config{
+        .subset_size = 15,
+        .subset_step = 8,
+        .max_disp = 8,
+        .corr_crit = .znssd,
+        .shape_func = .affine,
+        .optimizer = .icgn,
+        .interp_routine = .bspline,
+        .seed_strategy = .fft_multi_win,
+        .corr_strategy = .raster_gpu,
+        .image_filter_kernel = 1,
+    };
+
+    // Unported 2D features tracked in log/gpu_todo.md must fail explicitly.
+    var hermite_conf = base_conf;
+    hermite_conf.interp_routine = .hermite;
+    try std.testing.expectError(
+        error.UnsupportedGpuConfig,
+        felix.correlate2dImages(allocator, io, &imgs, roi.mask, hermite_conf),
+    );
+
+    var falm_conf = base_conf;
+    falm_conf.optimizer = .falm;
+    try std.testing.expectError(
+        error.UnsupportedGpuConfig,
+        felix.correlate2dImages(allocator, io, &imgs, roi.mask, falm_conf),
+    );
+
+    var rigid_conf = base_conf;
+    rigid_conf.shape_func = .rigid;
+    try std.testing.expectError(
+        error.UnsupportedGpuConfig,
+        felix.correlate2dImages(allocator, io, &imgs, roi.mask, rigid_conf),
+    );
+
+    var quad_conf = base_conf;
+    quad_conf.shape_func = .quad;
+    try std.testing.expectError(
+        error.UnsupportedGpuConfig,
+        felix.correlate2dImages(allocator, io, &imgs, roi.mask, quad_conf),
+    );
+
+    var ssd_conf = base_conf;
+    ssd_conf.corr_crit = .ssd;
+    try std.testing.expectError(
+        error.UnsupportedGpuConfig,
+        felix.correlate2dImages(allocator, io, &imgs, roi.mask, ssd_conf),
+    );
+
+    var nssd_conf = base_conf;
+    nssd_conf.corr_crit = .nssd;
+    try std.testing.expectError(
+        error.UnsupportedGpuConfig,
+        felix.correlate2dImages(allocator, io, &imgs, roi.mask, nssd_conf),
+    );
+
+    var single_win_conf = base_conf;
+    single_win_conf.seed_strategy = .fft_single_win;
+    try std.testing.expectError(
+        error.UnsupportedGpuConfig,
+        felix.correlate2dImages(allocator, io, &imgs, roi.mask, single_win_conf),
+    );
+
+    var incr_conf = base_conf;
+    incr_conf.incremental_cond = .image;
+    incr_conf.incremental_val = 1.0;
+    try std.testing.expectError(
+        error.UnsupportedGpuConfig,
+        felix.correlate2dImages(allocator, io, &imgs, roi.mask, incr_conf),
+    );
 }

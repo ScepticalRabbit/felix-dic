@@ -205,13 +205,13 @@ __device__ __forceinline__ T evalBspline(
     const T max_x = static_cast<T>(px_hori - 1);
     const T max_y = static_cast<T>(px_vert - 1);
     T cx = subpx_x;
-    if (cx < static_cast<T>(0.0)) {
+    if (!(cx >= static_cast<T>(0.0))) {
         cx = static_cast<T>(0.0);
     } else if (cx > max_x) {
         cx = max_x;
     }
     T cy = subpx_y;
-    if (cy < static_cast<T>(0.0)) {
+    if (!(cy >= static_cast<T>(0.0))) {
         cy = static_cast<T>(0.0);
     } else if (cy > max_y) {
         cy = max_y;
@@ -262,13 +262,13 @@ __device__ __forceinline__ void evalBsplineAndDerivs(
     const T max_x = static_cast<T>(px_hori - 1);
     const T max_y = static_cast<T>(px_vert - 1);
     T cx = subpx_x;
-    if (cx < static_cast<T>(0.0)) {
+    if (!(cx >= static_cast<T>(0.0))) {
         cx = static_cast<T>(0.0);
     } else if (cx > max_x) {
         cx = max_x;
     }
     T cy = subpx_y;
-    if (cy < static_cast<T>(0.0)) {
+    if (!(cy >= static_cast<T>(0.0))) {
         cy = static_cast<T>(0.0);
     } else if (cy > max_y) {
         cy = max_y;
