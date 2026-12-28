@@ -563,11 +563,13 @@ pub const MultiwindowPyramid = struct {
             errdefer lvl.deinit(allocator);
             try self.levels.append(allocator, lvl);
         }
-        for (1..coarse_levels) |lvl_idx| {
-            try self.levels.items[lvl_idx].buildSeedMap(
-                allocator,
-                &self.levels.items[lvl_idx - 1].grid,
-            );
+        if (coarse_levels > 1) {
+            for (1..coarse_levels) |lvl_idx| {
+                try self.levels.items[lvl_idx].buildSeedMap(
+                    allocator,
+                    &self.levels.items[lvl_idx - 1].grid,
+                );
+            }
         }
 
         var cloned_grid = try final_grid.clone(allocator);

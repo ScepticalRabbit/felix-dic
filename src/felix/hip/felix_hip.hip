@@ -56,8 +56,63 @@ struct FelixHipWorkspace {
     size_t temporal_elem_size = 0;
     bool has_temporal_seed = false;
 
+    // Persistent repair-wave scratch buffers.
+    uint8_t* d_neigh_count = nullptr;
+    int32_t* d_neigh = nullptr;
+    uint8_t* d_tried_mask = nullptr;
+    uint32_t* d_wave_ss = nullptr;
+    uint32_t* d_wave_nb = nullptr;
+    uint32_t* d_wave_len = nullptr;
+    uint32_t* d_recovered = nullptr;
+    size_t repair_ss_cap = 0;
+
+    void invalidateRef() {
+        cached_ref_ptr = nullptr;
+        has_temporal_seed = false;
+    }
+
+    int ensureRepairBuffers(size_t num_ss) {
+        if (num_ss <= repair_ss_cap) {
+            return FELIX_HIP_OK;
+        }
+        if (d_recovered) (void)hipFree(d_recovered);
+        if (d_wave_len) (void)hipFree(d_wave_len);
+        if (d_wave_nb) (void)hipFree(d_wave_nb);
+        if (d_wave_ss) (void)hipFree(d_wave_ss);
+        if (d_tried_mask) (void)hipFree(d_tried_mask);
+        if (d_neigh) (void)hipFree(d_neigh);
+        if (d_neigh_count) (void)hipFree(d_neigh_count);
+        d_recovered = nullptr;
+        d_wave_len = nullptr;
+        d_wave_nb = nullptr;
+        d_wave_ss = nullptr;
+        d_tried_mask = nullptr;
+        d_neigh = nullptr;
+        d_neigh_count = nullptr;
+        repair_ss_cap = 0;
+
+        if (hipMalloc(&d_neigh_count, num_ss * sizeof(uint8_t)) != hipSuccess ||
+            hipMalloc(&d_neigh, 4 * num_ss * sizeof(int32_t)) != hipSuccess ||
+            hipMalloc(&d_tried_mask, num_ss * sizeof(uint8_t)) != hipSuccess ||
+            hipMalloc(&d_wave_ss, num_ss * sizeof(uint32_t)) != hipSuccess ||
+            hipMalloc(&d_wave_nb, num_ss * sizeof(uint32_t)) != hipSuccess ||
+            hipMalloc(&d_wave_len, sizeof(uint32_t)) != hipSuccess ||
+            hipMalloc(&d_recovered, sizeof(uint32_t)) != hipSuccess) {
+            return FELIX_HIP_ERR_RUNTIME;
+        }
+        repair_ss_cap = num_ss;
+        return FELIX_HIP_OK;
+    }
+
     void destroy() {
         plan_cache.clear();
+        if (d_recovered) (void)hipFree(d_recovered);
+        if (d_wave_len) (void)hipFree(d_wave_len);
+        if (d_wave_nb) (void)hipFree(d_wave_nb);
+        if (d_wave_ss) (void)hipFree(d_wave_ss);
+        if (d_tried_mask) (void)hipFree(d_tried_mask);
+        if (d_neigh) (void)hipFree(d_neigh);
+        if (d_neigh_count) (void)hipFree(d_neigh_count);
         if (d_finest_active) (void)hipFree(d_finest_active);
         if (d_finest_coords) (void)hipFree(d_finest_coords);
         if (d_prev_v) (void)hipFree(d_prev_v);
@@ -1086,14 +1141,31 @@ int rasterPipelineImpl(
             uint32_t* d_wave_nb = nullptr;
             uint32_t* d_wave_len = nullptr;
             uint32_t* d_recovered = nullptr;
+            const bool repair_owned = (ws == nullptr);
 
-            if (hipMalloc(&d_neigh_count, num_ss * sizeof(uint8_t)) != hipSuccess ||
+            if (!repair_owned) {
+                if (ws->ensureRepairBuffers(num_ss) != FELIX_HIP_OK) {
+                    status = FELIX_HIP_ERR_RUNTIME;
+                } else {
+                    d_neigh_count = ws->d_neigh_count;
+                    d_neigh = ws->d_neigh;
+                    d_tried_mask = ws->d_tried_mask;
+                    d_wave_ss = ws->d_wave_ss;
+                    d_wave_nb = ws->d_wave_nb;
+                    d_wave_len = ws->d_wave_len;
+                    d_recovered = ws->d_recovered;
+                }
+            } else if (hipMalloc(&d_neigh_count, num_ss * sizeof(uint8_t)) != hipSuccess ||
                 hipMalloc(&d_neigh, 4 * num_ss * sizeof(int32_t)) != hipSuccess ||
                 hipMalloc(&d_tried_mask, num_ss * sizeof(uint8_t)) != hipSuccess ||
                 hipMalloc(&d_wave_ss, host_failed_count * sizeof(uint32_t)) != hipSuccess ||
                 hipMalloc(&d_wave_nb, host_failed_count * sizeof(uint32_t)) != hipSuccess ||
                 hipMalloc(&d_wave_len, sizeof(uint32_t)) != hipSuccess ||
-                hipMalloc(&d_recovered, sizeof(uint32_t)) != hipSuccess ||
+                hipMalloc(&d_recovered, sizeof(uint32_t)) != hipSuccess) {
+                status = FELIX_HIP_ERR_RUNTIME;
+            }
+
+            if (status == FELIX_HIP_OK && (
                 hipMemcpy(
                     d_neigh_count,
                     finest_neigh_count,
@@ -1106,7 +1178,7 @@ int rasterPipelineImpl(
                     4 * num_ss * sizeof(int32_t),
                     hipMemcpyHostToDevice
                 ) != hipSuccess ||
-                hipMemset(d_tried_mask, 0, num_ss * sizeof(uint8_t)) != hipSuccess) {
+                hipMemset(d_tried_mask, 0, num_ss * sizeof(uint8_t)) != hipSuccess)) {
                 status = FELIX_HIP_ERR_RUNTIME;
             }
 
@@ -1285,13 +1357,15 @@ int rasterPipelineImpl(
                 }
             }
 
-            if (d_recovered) (void)hipFree(d_recovered);
-            if (d_wave_len) (void)hipFree(d_wave_len);
-            if (d_wave_nb) (void)hipFree(d_wave_nb);
-            if (d_wave_ss) (void)hipFree(d_wave_ss);
-            if (d_tried_mask) (void)hipFree(d_tried_mask);
-            if (d_neigh) (void)hipFree(d_neigh);
-            if (d_neigh_count) (void)hipFree(d_neigh_count);
+            if (repair_owned) {
+                if (d_recovered) (void)hipFree(d_recovered);
+                if (d_wave_len) (void)hipFree(d_wave_len);
+                if (d_wave_nb) (void)hipFree(d_wave_nb);
+                if (d_wave_ss) (void)hipFree(d_wave_ss);
+                if (d_tried_mask) (void)hipFree(d_tried_mask);
+                if (d_neigh) (void)hipFree(d_neigh);
+                if (d_neigh_count) (void)hipFree(d_neigh_count);
+            }
         }
         if (tm != nullptr && status == FELIX_HIP_OK) {
             (void)hipDeviceSynchronize();
@@ -1706,6 +1780,12 @@ void felix_hip_workspace_destroy(FelixHipWorkspace* ws) {
     if (ws != nullptr) {
         ws->destroy();
         delete ws;
+    }
+}
+
+void felix_hip_workspace_invalidate_ref(FelixHipWorkspace* ws) {
+    if (ws != nullptr) {
+        ws->invalidateRef();
     }
 }
 

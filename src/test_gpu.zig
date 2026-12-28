@@ -1228,47 +1228,116 @@ test "hip_hermite_cubic_parity" {
     }
 }
 
-test "hip_unsupported_config_errors" {
+test "hip_single_window_fft_parity" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
 
-    const width: usize = 64;
-    const height: usize = 64;
-    var imgs = try makeSyntheticPair(allocator, width, height, 1.0, -1.0);
+    const width: usize = 160;
+    const height: usize = 144;
+    var imgs = try makeSyntheticPair(allocator, width, height, 6.25, -4.5);
     defer felix.deinitImage(allocator, &imgs[0]);
     defer felix.deinitImage(allocator, &imgs[1]);
 
-    var roi = try felix.initRectRoiMask(allocator, width, height, 10, 10, 10, 10);
+    var roi = try felix.initRectRoiMask(allocator, width, height, 28, 28, 28, 28);
     defer felix.deinitRoiMask(allocator, &roi);
 
-    const base_conf = felix.Config{
-        .subset_size = 15,
-        .subset_step = 8,
-        .max_disp = 8,
+    const cpu_conf = felix.Config{
+        .subset_size = 21,
+        .subset_step = 10,
+        .max_disp = 16,
         .corr_crit = .znssd,
         .shape_func = .affine,
         .optimizer = .icgn,
         .interp_routine = .bspline,
-        .seed_strategy = .fft_multi_win,
-        .corr_strategy = .raster_gpu,
+        .seed_strategy = .fft_single_win,
+        .corr_strategy = .raster,
         .image_filter_kernel = 1,
+        .precision_mode = .pure_f64,
+        .num_threads = 2,
     };
 
-    // Unported 2D features tracked in log/gpu_todo.md must fail explicitly.
-    var single_win_conf = base_conf;
-    single_win_conf.seed_strategy = .fft_single_win;
-    try std.testing.expectError(
-        error.UnsupportedGpuConfig,
-        felix.correlate2dImages(allocator, io, &imgs, roi.mask, single_win_conf),
-    );
+    var cpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, cpu_conf);
+    defer felix.deinitDicResults(allocator, &cpu_res);
 
-    var incr_conf = base_conf;
-    incr_conf.incremental_cond = .image;
-    incr_conf.incremental_val = 1.0;
-    try std.testing.expectError(
-        error.UnsupportedGpuConfig,
-        felix.correlate2dImages(allocator, io, &imgs, roi.mask, incr_conf),
-    );
+    const strategies = [_]felix.CorrStrategy{ .raster_gpu, .raster_repair_gpu };
+    for (strategies) |strat| {
+        var gpu_conf = cpu_conf;
+        gpu_conf.corr_strategy = strat;
+
+        var gpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, gpu_conf);
+        defer felix.deinitDicResults(allocator, &gpu_res);
+
+        const stats = compareDicResults(&cpu_res, &gpu_res);
+        printParityStats(@tagName(strat), stats);
+
+        try std.testing.expectEqual(stats.total_entries, stats.cpu_valid);
+        try std.testing.expectEqual(stats.total_entries, stats.gpu_valid);
+        try std.testing.expect(stats.max_du < 1e-4);
+        try std.testing.expect(stats.max_dv < 1e-4);
+        try std.testing.expect(stats.max_dcost < 1e-5);
+    }
+}
+
+test "hip_incremental_ref_update_parity" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const width: usize = 160;
+    const height: usize = 144;
+    var pair1 = try makeSyntheticPair(allocator, width, height, 3.25, -2.5);
+    defer felix.deinitImage(allocator, &pair1[0]);
+    defer felix.deinitImage(allocator, &pair1[1]);
+    var pair2 = try makeSyntheticPair(allocator, width, height, 6.5, -5.0);
+    defer felix.deinitImage(allocator, &pair2[0]);
+    defer felix.deinitImage(allocator, &pair2[1]);
+    var pair3 = try makeSyntheticPair(allocator, width, height, 9.75, -7.5);
+    defer felix.deinitImage(allocator, &pair3[0]);
+    defer felix.deinitImage(allocator, &pair3[1]);
+
+    const imgs = [_]felix.Image{ pair1[0], pair1[1], pair2[1], pair3[1] };
+
+    var roi = try felix.initRectRoiMask(allocator, width, height, 28, 28, 28, 28);
+    defer felix.deinitRoiMask(allocator, &roi);
+
+    const vals = [_]f64{ 1.0, 2.0 };
+    for (vals) |inc_val| {
+        const cpu_conf = felix.Config{
+            .subset_size = 21,
+            .subset_step = 12,
+            .max_disp = 16,
+            .corr_crit = .znssd,
+            .shape_func = .affine,
+            .optimizer = .icgn,
+            .interp_routine = .bspline,
+            .seed_strategy = .fft_multi_win,
+            .corr_strategy = .raster_repair,
+            .incremental_cond = .image,
+            .incremental_val = inc_val,
+            .image_filter_kernel = 1,
+            .precision_mode = .pure_f64,
+            .num_threads = 2,
+        };
+        var gpu_conf = cpu_conf;
+        gpu_conf.corr_strategy = .raster_repair_gpu;
+
+        var cpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, cpu_conf);
+        defer felix.deinitDicResults(allocator, &cpu_res);
+        var gpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, gpu_conf);
+        defer felix.deinitDicResults(allocator, &gpu_res);
+
+        const stats = compareDicResults(&cpu_res, &gpu_res);
+        var label_buf: [64]u8 = undefined;
+        const label = std.fmt.bufPrint(
+            &label_buf,
+            "incremental image val={d:.0}",
+            .{inc_val},
+        ) catch "incremental";
+        printParityStats(label, stats);
+
+        try std.testing.expect(stats.gpu_valid == stats.cpu_valid);
+        try std.testing.expect(stats.max_du < 1e-3);
+        try std.testing.expect(stats.max_dv < 1e-3);
+    }
 }
 
 test "hip_ssd_and_nssd_parity" {

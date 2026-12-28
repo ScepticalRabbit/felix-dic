@@ -12,11 +12,11 @@ This log tracks features from CPU Felix that have **not yet** been ported to the
 - [x] **FALM optimizer** (`OptimizerKind.falm`): Implemented `solveFalmWorkgroup` in `icgn_hip.hpp` and verified in `test_gpu.zig`.
 
 ## Seeding, Strategies & Workflows
-- [ ] **Single-window FFT seeding** (`SeedStrategy.fft_single_win`): Initial GPU backend targets `SeedStrategy.fft_multi_win`.
-- [ ] **Incremental reference image updates** (`IncrementalCond != .off`): Not yet supported on GPU.
+- [x] **Single-window FFT seeding** (`SeedStrategy.fft_single_win`): Implemented single-level GPU FFT seeding in `correlate.zig` (`runGpuFrame`) and verified in `test_gpu.zig`.
+- [x] **Incremental reference image updates** (`IncrementalCond != .off`): Implemented GPU incremental reference updates, ROI propagation, pyramid/grid rebuild, and workspace ref invalidation in `correlate.zig` / `felix_hip.hip`, verified in `test_gpu.zig` and `test_parity.zig`.
 - [ ] **3D Stereo DIC on GPU**: Initial scope is 2D DIC only.
 - [x] **Mixed-precision GPU mode** (e.g. `f32` image/interpolation with `f64` Hessian/accumulation): Implemented as `PrecisionMode.hybrid_solv_mixed` and verified in `test_gpu.zig`.
-- [ ] **Multi-frame persistent VRAM context**: Cache `hipfftHandle` plans and device buffers across frames in multi-frame sequences.
+- [x] **Multi-frame persistent VRAM context**: Cached `hipfftHandle` plans, FFT scratch buffers, image/output buffers, and repair-wave scratch buffers in `FelixHipWorkspace` / `FftPlanCache` across frames.
 
 ## Precision Parity (`PrecisionMode`)
 - [x] **Full CPU `PrecisionMode` support**: Replaced compile-time `buildconfig.F` with runtime `conf.precision_mode` dispatch (`correlate2dTyped(InterpF, SolverF, ...)` and `fftIsF32()`), supporting `.pure_f32`, `.pure_f64`, `.hybrid_fft_f32`, and `.hybrid_solv_mixed` on CPU and verified in `test_parity.zig`.

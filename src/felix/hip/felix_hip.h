@@ -94,6 +94,7 @@ typedef struct FelixHipWorkspace FelixHipWorkspace;
 
 FelixHipWorkspace* felix_hip_workspace_create(void);
 void felix_hip_workspace_destroy(FelixHipWorkspace* ws);
+void felix_hip_workspace_invalidate_ref(FelixHipWorkspace* ws);
 
 typedef struct FelixHipTimings {
     double h2d_ms;

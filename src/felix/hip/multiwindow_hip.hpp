@@ -661,6 +661,86 @@ struct FftPlanCache {
     FftPlanCacheEntry entries[kMaxEntries];
     size_t count = 0;
 
+    // Persistent FFT scratch buffers reused across pyramid levels and frames.
+    void* d_buf_ref = nullptr;
+    void* d_buf_def = nullptr;
+    void* d_freq_ref = nullptr;
+    void* d_freq_def = nullptr;
+    void* d_chunk_pu = nullptr;
+    void* d_chunk_pv = nullptr;
+    uint8_t* d_chunk_valid = nullptr;
+    size_t buf_cap_bytes = 0;
+    size_t freq_cap_bytes = 0;
+    size_t chunk_cap_bytes = 0;
+    size_t valid_cap_bytes = 0;
+
+    int ensureScratch(
+        size_t buf_bytes,
+        size_t freq_bytes,
+        size_t chunk_bytes,
+        size_t valid_bytes
+    ) {
+        if (buf_bytes > buf_cap_bytes) {
+            if (d_buf_def) (void)hipFree(d_buf_def);
+            if (d_buf_ref) (void)hipFree(d_buf_ref);
+            d_buf_def = nullptr;
+            d_buf_ref = nullptr;
+            buf_cap_bytes = 0;
+            if (hipMalloc(&d_buf_ref, buf_bytes) != hipSuccess ||
+                hipMalloc(&d_buf_def, buf_bytes) != hipSuccess) {
+                if (d_buf_def) (void)hipFree(d_buf_def);
+                if (d_buf_ref) (void)hipFree(d_buf_ref);
+                d_buf_def = nullptr;
+                d_buf_ref = nullptr;
+                return FELIX_HIP_ERR_RUNTIME;
+            }
+            buf_cap_bytes = buf_bytes;
+        }
+        if (freq_bytes > freq_cap_bytes) {
+            if (d_freq_def) (void)hipFree(d_freq_def);
+            if (d_freq_ref) (void)hipFree(d_freq_ref);
+            d_freq_def = nullptr;
+            d_freq_ref = nullptr;
+            freq_cap_bytes = 0;
+            if (hipMalloc(&d_freq_ref, freq_bytes) != hipSuccess ||
+                hipMalloc(&d_freq_def, freq_bytes) != hipSuccess) {
+                if (d_freq_def) (void)hipFree(d_freq_def);
+                if (d_freq_ref) (void)hipFree(d_freq_ref);
+                d_freq_def = nullptr;
+                d_freq_ref = nullptr;
+                return FELIX_HIP_ERR_RUNTIME;
+            }
+            freq_cap_bytes = freq_bytes;
+        }
+        if (chunk_bytes > chunk_cap_bytes) {
+            if (d_chunk_pv) (void)hipFree(d_chunk_pv);
+            if (d_chunk_pu) (void)hipFree(d_chunk_pu);
+            d_chunk_pv = nullptr;
+            d_chunk_pu = nullptr;
+            chunk_cap_bytes = 0;
+            if (hipMalloc(&d_chunk_pu, chunk_bytes) != hipSuccess ||
+                hipMalloc(&d_chunk_pv, chunk_bytes) != hipSuccess) {
+                if (d_chunk_pv) (void)hipFree(d_chunk_pv);
+                if (d_chunk_pu) (void)hipFree(d_chunk_pu);
+                d_chunk_pv = nullptr;
+                d_chunk_pu = nullptr;
+                return FELIX_HIP_ERR_RUNTIME;
+            }
+            chunk_cap_bytes = chunk_bytes;
+        }
+        if (valid_bytes > valid_cap_bytes) {
+            if (d_chunk_valid) (void)hipFree(d_chunk_valid);
+            d_chunk_valid = nullptr;
+            valid_cap_bytes = 0;
+            if (hipMalloc(&d_chunk_valid, valid_bytes) != hipSuccess) {
+                d_chunk_valid = nullptr;
+                return FELIX_HIP_ERR_RUNTIME;
+            }
+            valid_cap_bytes = valid_bytes;
+        }
+        return FELIX_HIP_OK;
+    }
+
     bool find(int sa, size_t batch_cap, bool is_f64,
               hipfftHandle* r2c_out, hipfftHandle* c2r_out) const {
         for (size_t ii = 0; ii < count; ++ii) {
@@ -692,6 +772,24 @@ struct FftPlanCache {
             (void)hipfftDestroy(entries[ii].plan_r2c);
         }
         count = 0;
+        if (d_chunk_valid) (void)hipFree(d_chunk_valid);
+        if (d_chunk_pv) (void)hipFree(d_chunk_pv);
+        if (d_chunk_pu) (void)hipFree(d_chunk_pu);
+        if (d_freq_def) (void)hipFree(d_freq_def);
+        if (d_freq_ref) (void)hipFree(d_freq_ref);
+        if (d_buf_def) (void)hipFree(d_buf_def);
+        if (d_buf_ref) (void)hipFree(d_buf_ref);
+        d_chunk_valid = nullptr;
+        d_chunk_pv = nullptr;
+        d_chunk_pu = nullptr;
+        d_freq_def = nullptr;
+        d_freq_ref = nullptr;
+        d_buf_def = nullptr;
+        d_buf_ref = nullptr;
+        buf_cap_bytes = 0;
+        freq_cap_bytes = 0;
+        chunk_cap_bytes = 0;
+        valid_cap_bytes = 0;
     }
 };
 
@@ -837,8 +935,26 @@ int runMultiwindowOnDeviceImpl(
         T* d_chunk_pu = nullptr;
         T* d_chunk_pv = nullptr;
         uint8_t* d_chunk_valid = nullptr;
+        const bool scratch_owned = (plan_cache == nullptr);
 
-        if (hipMalloc(&d_buf_ref, batch_cap * win_px * sizeof(FftT)) != hipSuccess ||
+        if (!scratch_owned) {
+            if (plan_cache->ensureScratch(
+                    batch_cap * win_px * sizeof(FftT),
+                    batch_cap * freq_px * sizeof(Complex),
+                    batch_cap * sizeof(T),
+                    batch_cap * sizeof(uint8_t)
+                ) != FELIX_HIP_OK) {
+                status = FELIX_HIP_ERR_RUNTIME;
+            } else {
+                d_buf_ref = static_cast<FftT*>(plan_cache->d_buf_ref);
+                d_buf_def = static_cast<FftT*>(plan_cache->d_buf_def);
+                d_freq_ref = static_cast<Complex*>(plan_cache->d_freq_ref);
+                d_freq_def = static_cast<Complex*>(plan_cache->d_freq_def);
+                d_chunk_pu = static_cast<T*>(plan_cache->d_chunk_pu);
+                d_chunk_pv = static_cast<T*>(plan_cache->d_chunk_pv);
+                d_chunk_valid = plan_cache->d_chunk_valid;
+            }
+        } else if (hipMalloc(&d_buf_ref, batch_cap * win_px * sizeof(FftT)) != hipSuccess ||
             hipMalloc(&d_buf_def, batch_cap * win_px * sizeof(FftT)) != hipSuccess ||
             hipMalloc(&d_freq_ref, batch_cap * freq_px * sizeof(Complex)) != hipSuccess ||
             hipMalloc(&d_freq_def, batch_cap * freq_px * sizeof(Complex)) != hipSuccess ||
@@ -1021,13 +1137,15 @@ int runMultiwindowOnDeviceImpl(
                 *fft_plan_ms_out += (felixHostNowMs() - t_dest0);
             }
         }
-        if (d_chunk_valid) (void)hipFree(d_chunk_valid);
-        if (d_chunk_pv) (void)hipFree(d_chunk_pv);
-        if (d_chunk_pu) (void)hipFree(d_chunk_pu);
-        if (d_freq_def) (void)hipFree(d_freq_def);
-        if (d_freq_ref) (void)hipFree(d_freq_ref);
-        if (d_buf_def) (void)hipFree(d_buf_def);
-        if (d_buf_ref) (void)hipFree(d_buf_ref);
+        if (scratch_owned) {
+            if (d_chunk_valid) (void)hipFree(d_chunk_valid);
+            if (d_chunk_pv) (void)hipFree(d_chunk_pv);
+            if (d_chunk_pu) (void)hipFree(d_chunk_pu);
+            if (d_freq_def) (void)hipFree(d_freq_def);
+            if (d_freq_ref) (void)hipFree(d_freq_ref);
+            if (d_buf_def) (void)hipFree(d_buf_def);
+            if (d_buf_ref) (void)hipFree(d_buf_ref);
+        }
 
         if (status != FELIX_HIP_OK) {
             break;

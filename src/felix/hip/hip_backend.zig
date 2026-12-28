@@ -68,6 +68,10 @@ pub fn destroyWorkspace(ws: *Workspace) void {
     hip_c.felix_hip_workspace_destroy(ws);
 }
 
+pub fn invalidateWorkspaceRef(ws: *Workspace) void {
+    hip_c.felix_hip_workspace_invalidate_ref(ws);
+}
+
 pub fn RasterResults(comptime T: type) type {
     return struct {
         u: []T,

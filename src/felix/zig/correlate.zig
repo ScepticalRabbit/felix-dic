@@ -472,12 +472,6 @@ fn correlate2dTyped(
         if (comptime !buildconfig.gpu_enabled) {
             return error.GpuNotEnabled;
         }
-        if ((conf.seed_strategy != .fft_multi_win and
-            conf.seed_strategy != .fft_multi_win_then_prev_frame) or
-            conf.incremental_cond != .off)
-        {
-            return error.UnsupportedGpuConfig;
-        }
     }
 
     var interp_ref_l: ?interp_mod.Interpolator(InterpF) = if (!is_gpu)
@@ -487,7 +481,7 @@ fn correlate2dTyped(
     defer if (interp_ref_l) |*iref| iref.deinit(allocator);
 
     const t_ref0 = std.Io.Clock.awake.now(io);
-    const ref_img_f: ?[]InterpF = if (is_gpu)
+    var ref_img_f: ?[]InterpF = if (is_gpu)
         try source.loadImage(InterpF, allocator, 0)
     else
         null;
@@ -541,6 +535,69 @@ fn correlate2dTyped(
                     @floatFromInt(t_fr0.durationTo(t_load1).nanoseconds),
                 ) / 1e6 + (if (img_num == 1) host_ref_ms else 0.0);
 
+                if (shouldUpdateRef(
+                    img_num,
+                    &results_def_l,
+                    conf.incremental_cond,
+                    conf.incremental_val,
+                )) {
+                    results_ref_l.copyFrom(results_def_l);
+                    if (ref_img_f) |old_ref| {
+                        allocator.free(old_ref);
+                    }
+                    ref_img_f = try source.loadImage(
+                        InterpF,
+                        allocator,
+                        img_num - 1,
+                    );
+                    if (gpu_ws) |ws_ptr| {
+                        felix_hip.invalidateWorkspaceRef(@ptrCast(@alignCast(ws_ptr)));
+                    }
+
+                    const roi_updated = try roi_update.propagateRoi(
+                        allocator,
+                        &results_def_l,
+                        conf,
+                        &ss_grid_l,
+                        width,
+                        height,
+                    );
+                    defer allocator.free(roi_updated);
+
+                    if (img_num > 1) {
+                        var active_count: usize = 0;
+                        for (0..ss_grid_l.num) |ii| {
+                            if (!results_ref_l.valid_match[ii]) {
+                                ss_grid_l.active_ss[ii] = false;
+                            }
+                            if (ss_grid_l.active_ss[ii]) {
+                                active_count += 1;
+                            }
+                        }
+                        ss_grid_l.active_total = active_count;
+                    }
+
+                    if (conf.seed_strategy == .fft_single_win) {
+                        for (0..ss_grid_l.num) |ii| {
+                            if (ss_grid_l.active_ss[ii]) {
+                                ss_grid_l.coords[2 * ii] += results_ref_l.u[ii];
+                                ss_grid_l.coords[2 * ii + 1] += results_ref_l.v[ii];
+                            }
+                        }
+                    } else {
+                        try pyramid.rebuildForNewReference(
+                            allocator,
+                            roi_updated,
+                            &ss_grid_l,
+                            results_ref_l.u,
+                            results_ref_l.v,
+                            conf,
+                            width,
+                            height,
+                        );
+                    }
+                }
+
                 results_def_l.reset();
                 var gpu_tm: felix_hip.Timings = std.mem.zeroes(felix_hip.Timings);
                 const tm_ptr: ?*felix_hip.Timings = if (conf.gpu_profile_csv != null)
@@ -555,12 +612,25 @@ fn correlate2dTyped(
                     def_img_f,
                     width,
                     height,
+                    &ss_grid_l,
                     &pyramid,
                     conf,
                     tm_ptr,
                     gpu_ws,
                     &results_def_l,
                 );
+                if (conf.incremental_cond != .off) {
+                    const active_grid = if (conf.seed_strategy == .fft_single_win)
+                        &ss_grid_l
+                    else
+                        &pyramid.levels.items[pyramid.levels.items.len - 1].grid;
+                    for (0..active_grid.num) |ss| {
+                        if (active_grid.active_ss[ss]) {
+                            results_def_l.u[ss] += results_ref_l.u[ss];
+                            results_def_l.v[ss] += results_ref_l.v[ss];
+                        }
+                    }
+                }
                 if (conf.gpu_profile_csv != null) {
                     const frame_ms = @as(
                         f64,
@@ -1736,6 +1806,7 @@ fn runGpuFrame(
     img_def: []const InterpF,
     width: usize,
     height: usize,
+    ss_grid: *const subset_mod.SubsetGrid,
     pyramid: *const multiwindow_mod.MultiwindowPyramid,
     conf: config.Config,
     timings_out: ?*anyopaque,
@@ -1747,7 +1818,9 @@ fn runGpuFrame(
     } else {
         const felix_hip = @import("felix_hip");
 
-        const num_levels = pyramid.levels.items.len;
+        const is_single_win = conf.seed_strategy == .fft_single_win;
+        const pyr_levels = pyramid.levels.items.len;
+        const num_levels: usize = if (is_single_win) 1 else pyr_levels;
         const level_descs = try allocator.alloc(
             felix_hip.MwLevelDesc(InterpF),
             num_levels,
@@ -1767,40 +1840,72 @@ fn runGpuFrame(
             allocator.free(list);
         };
 
-        for (pyramid.levels.items, 0..) |*lvl, ii| {
+        if (is_single_win) {
             const coords_slice: []const InterpF = if (InterpF == f64)
-                lvl.grid.coords
+                ss_grid.coords
             else blk: {
-                const cbuf = try allocator.alloc(f32, lvl.grid.coords.len);
-                for (lvl.grid.coords, 0..) |val, jj| {
+                const cbuf = try allocator.alloc(f32, ss_grid.coords.len);
+                for (ss_grid.coords, 0..) |val, jj| {
                     cbuf[jj] = @floatCast(val);
                 }
-                coords_f32_list.?[ii] = cbuf;
+                coords_f32_list.?[0] = cbuf;
                 coords_inited += 1;
                 break :blk cbuf;
             };
-            const active_u8: []const u8 = @ptrCast(lvl.grid.active_ss);
-            const seed_idx_flat: ?[]const i32 = if (ii > 0 and lvl.seed_idx.len > 0)
-                @as([*]const i32, @ptrCast(lvl.seed_idx.ptr))[0..(lvl.seed_idx.len * 4)]
-            else
-                null;
-            level_descs[ii] = .{
-                .num_ss = lvl.grid.num,
-                .grid_nx = @intCast(lvl.grid.num_ss_x),
-                .grid_ny = @intCast(lvl.grid.num_ss_y),
-                .step = lvl.grid.step,
-                .ss_size = lvl.grid.size_x,
-                .search_area = pyramid.mwconf.search_area[ii],
+            const active_u8: []const u8 = @ptrCast(ss_grid.active_ss);
+            const search_area = @max(2 * conf.max_disp, ss_grid.size_x);
+            level_descs[0] = .{
+                .num_ss = ss_grid.num,
+                .grid_nx = @intCast(ss_grid.num_ss_x),
+                .grid_ny = @intCast(ss_grid.num_ss_y),
+                .step = ss_grid.step,
+                .ss_size = ss_grid.size_x,
+                .search_area = search_area,
                 .coords = coords_slice,
                 .active_ss = active_u8,
-                .mask = lvl.grid.mask,
-                .seed_count = if (ii > 0) lvl.seed_count else null,
-                .seed_idx = seed_idx_flat,
+                .mask = ss_grid.mask,
+                .seed_count = null,
+                .seed_idx = null,
             };
+        } else {
+            for (pyramid.levels.items, 0..) |*lvl, ii| {
+                const coords_slice: []const InterpF = if (InterpF == f64)
+                    lvl.grid.coords
+                else blk: {
+                    const cbuf = try allocator.alloc(f32, lvl.grid.coords.len);
+                    for (lvl.grid.coords, 0..) |val, jj| {
+                        cbuf[jj] = @floatCast(val);
+                    }
+                    coords_f32_list.?[ii] = cbuf;
+                    coords_inited += 1;
+                    break :blk cbuf;
+                };
+                const active_u8: []const u8 = @ptrCast(lvl.grid.active_ss);
+                const seed_idx_flat: ?[]const i32 = if (ii > 0 and lvl.seed_idx.len > 0)
+                    @as([*]const i32, @ptrCast(lvl.seed_idx.ptr))[0..(lvl.seed_idx.len * 4)]
+                else
+                    null;
+                level_descs[ii] = .{
+                    .num_ss = lvl.grid.num,
+                    .grid_nx = @intCast(lvl.grid.num_ss_x),
+                    .grid_ny = @intCast(lvl.grid.num_ss_y),
+                    .step = lvl.grid.step,
+                    .ss_size = lvl.grid.size_x,
+                    .search_area = pyramid.mwconf.search_area[ii],
+                    .coords = coords_slice,
+                    .active_ss = active_u8,
+                    .mask = lvl.grid.mask,
+                    .seed_count = if (ii > 0) lvl.seed_count else null,
+                    .seed_idx = seed_idx_flat,
+                };
+            }
         }
 
-        const finest = &pyramid.levels.items[num_levels - 1];
-        const num_ss = finest.grid.num;
+        const finest_grid = if (is_single_win)
+            ss_grid
+        else
+            &pyramid.levels.items[pyr_levels - 1].grid;
+        const num_ss = finest_grid.num;
         if (num_ss == 0) {
             return;
         }
@@ -1857,7 +1962,7 @@ fn runGpuFrame(
             .ss_size = conf.subset_size,
             .max_iter = conf.max_iter,
             .out_of_frame_policy = oof_policy,
-            .fft_filter = pyramid.mwconf.fft_filter,
+            .fft_filter = if (is_single_win) false else pyramid.mwconf.fft_filter,
             .fft_filter_radius = pyramid.mwconf.fft_filter_radius,
             .gpu_chunk_size = if (conf.gpu_chunking == .auto) 65536 else 0,
             .fft_use_f32 = conf.precision_mode.fftIsF32(),
@@ -1883,8 +1988,8 @@ fn runGpuFrame(
         };
 
         const do_repair = conf.corr_strategy == .raster_repair_gpu;
-        const finest_neigh_flat: ?[]const i32 = if (do_repair and finest.grid.neigh.len > 0)
-            @as([*]const i32, @ptrCast(finest.grid.neigh.ptr))[0..(finest.grid.neigh.len * 4)]
+        const finest_neigh_flat: ?[]const i32 = if (do_repair and finest_grid.neigh.len > 0)
+            @as([*]const i32, @ptrCast(finest_grid.neigh.ptr))[0..(finest_grid.neigh.len * 4)]
         else
             null;
 
@@ -1897,7 +2002,7 @@ fn runGpuFrame(
             raster_cfg,
             level_descs,
             do_repair,
-            if (do_repair) finest.grid.neigh_count else null,
+            if (do_repair) finest_grid.neigh_count else null,
             finest_neigh_flat,
             &gpu_res,
         );
