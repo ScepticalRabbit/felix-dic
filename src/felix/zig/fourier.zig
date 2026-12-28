@@ -454,11 +454,12 @@ pub fn FftWorkspace(comptime Real: type) type {
 
         pub fn fillRefSubsetAtCentre(
             self: *Self,
+            comptime InterpF: type,
             cx: f64,
             cy: f64,
             ss_size_x: usize,
             ss_size_y: usize,
-            interp_ref: *const interp_mod.Interpolator,
+            interp_ref: *const interp_mod.Interpolator(InterpF),
         ) void {
             const px_hori: isize = @intCast(interp_ref.pxHori());
             const px_vert: isize = @intCast(interp_ref.pxVert());
@@ -487,7 +488,9 @@ pub fn FftWorkspace(comptime Real: type) type {
                     if (ipx_x < 0 or ipx_x >= px_hori or ipx_y < 0 or ipx_y >= px_vert) {
                         self.ss_ref.vals[idx_win] = 0;
                     } else {
-                        self.ss_ref.vals[idx_win] = @floatCast(interp_ref.eval(px_x, px_y));
+                        self.ss_ref.vals[idx_win] = @floatCast(
+                            interp_ref.eval(@floatCast(px_x), @floatCast(px_y)),
+                        );
                     }
                 }
             }
@@ -495,14 +498,15 @@ pub fn FftWorkspace(comptime Real: type) type {
 
         pub fn singleWindowFftccPeakCentre(
             self: *Self,
+            comptime InterpF: type,
             cx: f64,
             cy: f64,
             offset_x: f64,
             offset_y: f64,
             ss_size_x: usize,
             ss_size_y: usize,
-            interp_ref: *const interp_mod.Interpolator,
-            interp_def: *const interp_mod.Interpolator,
+            interp_ref: *const interp_mod.Interpolator(InterpF),
+            interp_def: *const interp_mod.Interpolator(InterpF),
         ) PeakResult {
             const px_hori: isize = @intCast(interp_def.pxHori());
             const px_vert: isize = @intCast(interp_def.pxVert());
@@ -531,7 +535,9 @@ pub fn FftWorkspace(comptime Real: type) type {
                     if (ipx_x < 0 or ipx_x >= px_hori or ipx_y < 0 or ipx_y >= px_vert) {
                         self.ss_ref.vals[idx_win] = 0;
                     } else {
-                        self.ss_ref.vals[idx_win] = @floatCast(interp_ref.eval(px_x, px_y));
+                        self.ss_ref.vals[idx_win] = @floatCast(
+                            interp_ref.eval(@floatCast(px_x), @floatCast(px_y)),
+                        );
                     }
                 }
             }
@@ -543,7 +549,9 @@ pub fn FftWorkspace(comptime Real: type) type {
                 const px_y = def_origin_y + @as(f64, @floatFromInt(yy));
                 for (0..self.size_x) |xx| {
                     const px_x = def_origin_x + @as(f64, @floatFromInt(xx));
-                    self.ss_def.vals[count] = @floatCast(interp_def.eval(px_x, px_y));
+                    self.ss_def.vals[count] = @floatCast(
+                        interp_def.eval(@floatCast(px_x), @floatCast(px_y)),
+                    );
                     count += 1;
                 }
             }

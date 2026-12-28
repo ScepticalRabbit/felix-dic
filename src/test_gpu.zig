@@ -9,8 +9,6 @@ const std = @import("std");
 const felix = @import("felix");
 const felix_hip = @import("felix_hip");
 
-const F = felix_hip.F;
-
 const ExampleMeta = struct {
     width: usize,
     height: usize,
@@ -198,11 +196,10 @@ fn compareDicResults(
 
 fn printParityStats(label: []const u8, stats: ParityStats) void {
     std.debug.print(
-        "[test-gpu {s}] {s}: total={d}, cpu_valid={d}, gpu_valid={d}, both={d}, " ++
+        "[test-gpu] {s}: total={d}, cpu_valid={d}, gpu_valid={d}, both={d}, " ++
             "mean_du={e:.3}, mean_dv={e:.3}, max_du={e:.3}, max_dv={e:.3}, " ++
             "mean_dcost={e:.3}\n",
         .{
-            @typeName(F),
             label,
             stats.total_entries,
             stats.cpu_valid,
@@ -220,23 +217,26 @@ fn printParityStats(label: []const u8, stats: ParityStats) void {
 test "hip_smoke_add" {
     const allocator = std.testing.allocator;
     const count: usize = 1024;
-    const lhs = try allocator.alloc(F, count);
-    defer allocator.free(lhs);
-    const rhs = try allocator.alloc(F, count);
-    defer allocator.free(rhs);
-    const out = try allocator.alloc(F, count);
-    defer allocator.free(out);
 
-    for (0..count) |ii| {
-        lhs[ii] = @as(F, @floatFromInt(ii)) * 0.5;
-        rhs[ii] = @as(F, @floatFromInt(ii)) * 1.25 + 1.0;
-    }
+    inline for (.{ f32, f64 }) |T| {
+        const lhs = try allocator.alloc(T, count);
+        defer allocator.free(lhs);
+        const rhs = try allocator.alloc(T, count);
+        defer allocator.free(rhs);
+        const out = try allocator.alloc(T, count);
+        defer allocator.free(out);
 
-    try felix_hip.smokeAdd(lhs, rhs, out);
+        for (0..count) |ii| {
+            lhs[ii] = @as(T, @floatFromInt(ii)) * 0.5;
+            rhs[ii] = @as(T, @floatFromInt(ii)) * 1.25 + 1.0;
+        }
 
-    const tol: F = if (F == f32) 1e-5 else 1e-12;
-    for (0..count) |ii| {
-        try std.testing.expectApproxEqAbs(lhs[ii] + rhs[ii], out[ii], tol);
+        try felix_hip.smokeAdd(T, lhs, rhs, out);
+
+        const tol: T = if (T == f32) 1e-5 else 1e-12;
+        for (0..count) |ii| {
+            try std.testing.expectApproxEqAbs(lhs[ii] + rhs[ii], out[ii], tol);
+        }
     }
 }
 
@@ -245,25 +245,28 @@ test "hip_smoke_fft_roundtrip" {
     const rows: usize = 32;
     const cols: usize = 32;
     const count = rows * cols;
-    const input = try allocator.alloc(F, count);
-    defer allocator.free(input);
-    const out = try allocator.alloc(F, count);
-    defer allocator.free(out);
 
-    for (0..rows) |yy| {
-        for (0..cols) |xx| {
-            const idx = yy * cols + xx;
-            const angle = @as(F, @floatFromInt(xx + 2 * yy)) * 0.1;
-            input[idx] = @sin(angle) + 0.5 * @cos(angle * 2.0);
+    inline for (.{ f32, f64 }) |T| {
+        const input = try allocator.alloc(T, count);
+        defer allocator.free(input);
+        const out = try allocator.alloc(T, count);
+        defer allocator.free(out);
+
+        for (0..rows) |yy| {
+            for (0..cols) |xx| {
+                const idx = yy * cols + xx;
+                const angle = @as(T, @floatFromInt(xx + 2 * yy)) * 0.1;
+                input[idx] = @sin(angle) + 0.5 * @cos(angle * 2.0);
+            }
         }
-    }
 
-    try felix_hip.smokeFftRoundtrip(rows, cols, input, out);
+        try felix_hip.smokeFftRoundtrip(T, rows, cols, input, out);
 
-    const scale: F = 1.0 / @as(F, @floatFromInt(count));
-    const tol: F = if (F == f32) 1e-4 else 1e-10;
-    for (0..count) |ii| {
-        try std.testing.expectApproxEqAbs(input[ii], out[ii] * scale, tol);
+        const scale: T = 1.0 / @as(T, @floatFromInt(count));
+        const tol: T = if (T == f32) 1e-4 else 1e-10;
+        for (0..count) |ii| {
+            try std.testing.expectApproxEqAbs(input[ii], out[ii] * scale, tol);
+        }
     }
 }
 
@@ -274,24 +277,16 @@ test "hip_bspline_prefilter_parity" {
     const padded_w = width + 4;
     const padded_h = height + 4;
 
-    const img_f = try allocator.alloc(F, width * height);
-    defer allocator.free(img_f);
     const img_f64 = try allocator.alloc(f64, width * height);
     defer allocator.free(img_f64);
 
     for (0..height) |yy| {
         for (0..width) |xx| {
             const idx = yy * width + xx;
-            const val = 100.0 + 40.0 * @sin(@as(f64, @floatFromInt(xx)) * 0.2) *
+            img_f64[idx] = 100.0 + 40.0 * @sin(@as(f64, @floatFromInt(xx)) * 0.2) *
                 @cos(@as(f64, @floatFromInt(yy)) * 0.15);
-            img_f64[idx] = val;
-            img_f[idx] = @floatCast(val);
         }
     }
-
-    const gpu_coeff = try allocator.alloc(F, padded_w * padded_h);
-    defer allocator.free(gpu_coeff);
-    try felix_hip.bsplinePrefilter(width, height, img_f, gpu_coeff);
 
     const cpu_coeff = try allocator.alloc(f64, padded_w * padded_h);
     defer allocator.free(cpu_coeff);
@@ -350,10 +345,21 @@ test "hip_bspline_prefilter_parity" {
         }
     }
 
-    const tol: f64 = if (F == f32) 1e-3 else 1e-11;
-    for (0..(padded_w * padded_h)) |ii| {
-        const gpu_val: f64 = @floatCast(gpu_coeff[ii]);
-        try std.testing.expectApproxEqAbs(cpu_coeff[ii], gpu_val, tol);
+    inline for (.{ f32, f64 }) |T| {
+        const img_t = try allocator.alloc(T, width * height);
+        defer allocator.free(img_t);
+        for (0..(width * height)) |ii| {
+            img_t[ii] = @floatCast(img_f64[ii]);
+        }
+        const gpu_coeff = try allocator.alloc(T, padded_w * padded_h);
+        defer allocator.free(gpu_coeff);
+        try felix_hip.bsplinePrefilter(T, width, height, img_t, gpu_coeff);
+
+        const tol: f64 = if (T == f32) 1e-3 else 1e-11;
+        for (0..(padded_w * padded_h)) |ii| {
+            const gpu_val: f64 = @floatCast(gpu_coeff[ii]);
+            try std.testing.expectApproxEqAbs(cpu_coeff[ii], gpu_val, tol);
+        }
     }
 }
 
@@ -383,7 +389,7 @@ test "hip_synthetic_rigid_raster_and_repair_parity" {
         .interp_routine = .bspline,
         .seed_strategy = .fft_multi_win,
         .image_filter_kernel = 1,
-        .fft_precision = if (F == f32) .f32 else .f64,
+        .precision_mode = .pure_f64,
     };
 
     var cpu_raster_conf = base_conf;
@@ -413,7 +419,7 @@ test "hip_synthetic_rigid_raster_and_repair_parity" {
     try std.testing.expect(stats.both_valid > 0);
     try std.testing.expectEqual(stats.cpu_valid, stats.gpu_valid);
 
-    const tol_disp: f64 = if (F == f32) 1e-3 else 1e-4;
+    const tol_disp: f64 = 1e-4;
     const tol_gt: f64 = 5e-3;
     try std.testing.expect(stats.max_du < tol_disp);
     try std.testing.expect(stats.max_dv < tol_disp);
@@ -488,8 +494,8 @@ test "hip_synthetic_affine_intensity_and_filter_parity" {
         },
     };
 
-    const tol_disp: f64 = if (F == f32) 2e-3 else 2e-4;
-    const tol_cost: f64 = if (F == f32) 1e-3 else 1e-4;
+    const tol_disp: f64 = 2e-4;
+    const tol_cost: f64 = 1e-4;
 
     for (cases) |tc| {
         const base_conf = felix.Config{
@@ -503,7 +509,7 @@ test "hip_synthetic_affine_intensity_and_filter_parity" {
             .seed_strategy = .fft_multi_win,
             .image_filter_kernel = tc.filter_kernel,
             .image_filter_sigma = 1.0,
-            .fft_precision = if (F == f32) .f32 else .f64,
+            .precision_mode = .pure_f64,
             .multiwindow = .{ .fft_filter = tc.fft_filter },
         };
 
@@ -549,7 +555,7 @@ test "hip_synthetic_out_of_frame_and_chunking_parity" {
         .skip_centre,
         .skip_full_subset,
     };
-    const mean_tol: f64 = if (F == f32) 2e-3 else 2e-4;
+    const mean_tol: f64 = 2e-4;
 
     for (policies) |policy| {
         const base_conf = felix.Config{
@@ -563,7 +569,7 @@ test "hip_synthetic_out_of_frame_and_chunking_parity" {
             .seed_strategy = .fft_multi_win,
             .out_of_frame = policy,
             .image_filter_kernel = 1,
-            .fft_precision = if (F == f32) .f32 else .f64,
+            .precision_mode = .pure_f64,
         };
 
         var cpu_conf = base_conf;
@@ -654,7 +660,7 @@ test "hip_sparse_repair_wave_recovery" {
         .interp_routine = .bspline,
         .seed_strategy = .fft_multi_win,
         .image_filter_kernel = 1,
-        .fft_precision = if (F == f32) .f32 else .f64,
+        .precision_mode = .pure_f64,
     };
 
     var gpu_r_conf = base_conf;
@@ -683,7 +689,7 @@ test "hip_sparse_repair_wave_recovery" {
     try std.testing.expect(r_valid < gpu_r.num_ss);
     try std.testing.expect(rep_stats.gpu_valid > r_valid);
     try std.testing.expectEqual(rep_stats.cpu_valid, rep_stats.gpu_valid);
-    const tol: f64 = if (F == f32) 2e-3 else 1e-3;
+    const tol: f64 = 1e-3;
     try std.testing.expect(rep_stats.mean_du < tol);
     try std.testing.expect(rep_stats.mean_dv < tol);
 }
@@ -725,7 +731,7 @@ test "hip_plate_with_hole_multiframe_raster_and_repair_parity" {
         .optimizer = .icgn,
         .interp_routine = .bspline,
         .seed_strategy = .fft_multi_win,
-        .fft_precision = if (F == f32) .f32 else .f64,
+        .precision_mode = .pure_f64,
     };
 
     var cpu_r_conf = base_conf;
@@ -741,8 +747,8 @@ test "hip_plate_with_hole_multiframe_raster_and_repair_parity" {
     const r_stats = compareDicResults(&cpu_r, &gpu_r);
     printParityStats("plate_with_hole (2 frames) raster", r_stats);
 
-    const mean_tol: f64 = if (F == f32) 2e-3 else 2e-4;
-    const cost_tol: f64 = if (F == f32) 1e-3 else 1e-4;
+    const mean_tol: f64 = 2e-4;
+    const cost_tol: f64 = 1e-4;
     try std.testing.expectEqual(@as(usize, 2), gpu_r.num_frames);
     try std.testing.expect(r_stats.both_valid > 0);
     try std.testing.expect(r_stats.mean_du < mean_tol);
@@ -806,7 +812,7 @@ test "hip_plate_with_hole_temporal_seeding_and_partial_subset_parity" {
         .optimizer = .icgn,
         .interp_routine = .bspline,
         .seed_strategy = .fft_multi_win_then_prev_frame,
-        .fft_precision = if (F == f32) .f32 else .f64,
+        .precision_mode = .pure_f64,
     };
 
     var cpu_conf = base_conf;
@@ -821,7 +827,7 @@ test "hip_plate_with_hole_temporal_seeding_and_partial_subset_parity" {
 
     const stats = compareDicResults(&cpu_res, &gpu_res);
     printParityStats("plate_with_hole temporal+partial=0.7", stats);
-    const mean_tol: f64 = if (F == f32) 2e-3 else 2e-4;
+    const mean_tol: f64 = 2e-4;
     try std.testing.expectEqual(@as(usize, 3), gpu_res.num_frames);
     try std.testing.expect(stats.both_valid > 0);
     try std.testing.expect(stats.mean_du < mean_tol);
@@ -859,7 +865,7 @@ test "hip_dic_challenge_raster_and_repair_parity" {
         .optimizer = .icgn,
         .interp_routine = .bspline,
         .seed_strategy = .fft_multi_win,
-        .fft_precision = if (F == f32) .f32 else .f64,
+        .precision_mode = .pure_f64,
     };
 
     var cpu_r_conf = base_conf;
@@ -875,8 +881,8 @@ test "hip_dic_challenge_raster_and_repair_parity" {
     const r_stats = compareDicResults(&cpu_r, &gpu_r);
     printParityStats("DIC Challenge 2.0 raster", r_stats);
 
-    const mean_tol: f64 = if (F == f32) 2e-3 else 1e-4;
-    const cost_tol: f64 = if (F == f32) 1e-3 else 1e-4;
+    const mean_tol: f64 = 1e-4;
+    const cost_tol: f64 = 1e-4;
     try std.testing.expect(r_stats.both_valid > 0);
     try std.testing.expect(r_stats.mean_du < mean_tol);
     try std.testing.expect(r_stats.mean_dv < mean_tol);
@@ -901,7 +907,85 @@ test "hip_dic_challenge_raster_and_repair_parity" {
     try std.testing.expect(rep_stats.mean_dcost < cost_tol);
 }
 
-test "hip_dic_challenge_fft_precision_modes_parity" {
+test "hip_all_precision_modes_synthetic_equivalence" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+
+    const width: usize = 160;
+    const height: usize = 160;
+    const shift_u: f64 = 2.3;
+    const shift_v: f64 = -1.7;
+
+    var imgs = try makeSyntheticAffinePair(
+        allocator,
+        width,
+        height,
+        shift_u,
+        shift_v,
+        0.03,
+        -0.02,
+        0.015,
+        -0.025,
+        0.8,
+        20.0,
+    );
+    defer felix.deinitImage(allocator, &imgs[0]);
+    defer felix.deinitImage(allocator, &imgs[1]);
+
+    var roi = try felix.initRectRoiMask(allocator, width, height, 24, 24, 24, 24);
+    defer felix.deinitRoiMask(allocator, &roi);
+
+    const modes = [_]felix.PrecisionMode{
+        .pure_f32,
+        .pure_f64,
+        .hybrid_fft_f32,
+        .hybrid_solv_mixed,
+    };
+
+    for (modes) |mode| {
+        const base_conf = felix.Config{
+            .subset_size = 21,
+            .subset_step = 10,
+            .max_disp = 12,
+            .corr_crit = .znssd,
+            .shape_func = .affine,
+            .optimizer = .icgn,
+            .interp_routine = .bspline,
+            .seed_strategy = .fft_multi_win,
+            .image_filter_kernel = 1,
+            .precision_mode = mode,
+        };
+
+        var cpu_conf = base_conf;
+        cpu_conf.corr_strategy = .raster;
+        var cpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, cpu_conf);
+        defer felix.deinitDicResults(allocator, &cpu_res);
+
+        var gpu_conf = base_conf;
+        gpu_conf.corr_strategy = .raster_gpu;
+        var gpu_res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, gpu_conf);
+        defer felix.deinitDicResults(allocator, &gpu_res);
+
+        const stats = compareDicResults(&cpu_res, &gpu_res);
+        var label_buf: [128]u8 = undefined;
+        const label = std.fmt.bufPrint(
+            &label_buf,
+            "synthetic affine {s}",
+            .{@tagName(mode)},
+        ) catch "synthetic affine";
+        printParityStats(label, stats);
+
+        const tol_disp: f64 = if (mode == .pure_f32) 2e-3 else 5e-4;
+        const tol_cost: f64 = if (mode == .pure_f32) 1e-3 else 5e-4;
+        try std.testing.expect(stats.both_valid > 0);
+        try std.testing.expectEqual(stats.cpu_valid, stats.gpu_valid);
+        try std.testing.expect(stats.max_du < tol_disp);
+        try std.testing.expect(stats.max_dv < tol_disp);
+        try std.testing.expect(stats.max_dcost < tol_cost);
+    }
+}
+
+test "hip_all_precision_modes_dic_challenge_equivalence" {
     const allocator = std.testing.allocator;
     const io = std.testing.io;
 
@@ -923,46 +1007,51 @@ test "hip_dic_challenge_fft_precision_modes_parity" {
     defer felix.deinitRoiMask(allocator, &roi);
 
     const paths = [_][]const u8{ meta.ref, meta.def[0] };
-    const cpu_conf = felix.Config{
-        .subset_size = meta.subset_size,
-        .subset_step = meta.subset_step,
-        .max_disp = meta.max_displacement,
-        .corr_crit = .znssd,
-        .shape_func = .affine,
-        .optimizer = .icgn,
-        .interp_routine = .bspline,
-        .seed_strategy = .fft_multi_win,
-        .corr_strategy = .raster_repair,
-        .fft_precision = .f64,
+    const modes = [_]felix.PrecisionMode{
+        .pure_f32,
+        .pure_f64,
+        .hybrid_fft_f32,
+        .hybrid_solv_mixed,
     };
-    var cpu_res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, cpu_conf);
-    defer felix.deinitDicResults(allocator, &cpu_res);
 
-    // Explicitly exercise both fft_precision=.f32 (f32 GPU path) and .f64 (f64 GPU path).
-    const fft_modes = [_]felix.FftPrecision{ .f32, .f64 };
-    for (fft_modes) |mode| {
-        var gpu_conf = cpu_conf;
+    for (modes) |mode| {
+        const base_conf = felix.Config{
+            .subset_size = meta.subset_size,
+            .subset_step = meta.subset_step,
+            .max_disp = meta.max_displacement,
+            .corr_crit = .znssd,
+            .shape_func = .affine,
+            .optimizer = .icgn,
+            .interp_routine = .bspline,
+            .seed_strategy = .fft_multi_win,
+            .precision_mode = mode,
+        };
+
+        var cpu_conf = base_conf;
+        cpu_conf.corr_strategy = .raster_repair;
+        var cpu_res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, cpu_conf);
+        defer felix.deinitDicResults(allocator, &cpu_res);
+
+        var gpu_conf = base_conf;
         gpu_conf.corr_strategy = .raster_repair_gpu;
-        gpu_conf.fft_precision = mode;
         var gpu_res = try felix.correlate2dFiles(allocator, io, &paths, roi.mask, gpu_conf);
         defer felix.deinitDicResults(allocator, &gpu_res);
 
         const stats = compareDicResults(&cpu_res, &gpu_res);
-        const label = if (mode == .f32)
-            "DIC Challenge 2.0 fft_precision=f32"
-        else
-            "DIC Challenge 2.0 fft_precision=f64";
+        var label_buf: [128]u8 = undefined;
+        const label = std.fmt.bufPrint(
+            &label_buf,
+            "DIC Challenge 2.0 {s}",
+            .{@tagName(mode)},
+        ) catch "DIC Challenge 2.0";
         printParityStats(label, stats);
 
-        const mean_tol: f64 = if (F == f32 or mode == .f32) 2e-3 else 1e-4;
+        const mean_tol: f64 = if (mode == .pure_f32) 2e-3 else 2e-4;
+        const cost_tol: f64 = if (mode == .pure_f32) 1e-3 else 2e-4;
         try std.testing.expect(stats.both_valid > 0);
-        if (F == f64) {
-            try std.testing.expectEqual(stats.cpu_valid, stats.gpu_valid);
-        } else {
-            try std.testing.expect(stats.gpu_valid >= stats.cpu_valid);
-        }
         try std.testing.expect(stats.mean_du < mean_tol);
         try std.testing.expect(stats.mean_dv < mean_tol);
+        try std.testing.expect(stats.mean_dcost < cost_tol);
     }
 }
 

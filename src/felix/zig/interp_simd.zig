@@ -9,165 +9,181 @@ const std = @import("std");
 const buildconfig = @import("buildconfig.zig");
 const interp_mod = @import("interp.zig");
 
-const F = buildconfig.F;
-const S = buildconfig.S;
-const VecSF = buildconfig.VecSF;
-const VecSU = buildconfig.VecSU;
+pub fn InterpDerivsVec(comptime T: type, comptime W: comptime_int) type {
+    return struct {
+        val: @Vector(W, T),
+        dx: @Vector(W, T),
+        dy: @Vector(W, T),
+    };
+}
 
-pub const InterpDerivsVec = struct {
-    val: VecSF,
-    dx: VecSF,
-    dy: VecSF,
-};
-
-inline fn basisVec(tt: VecSF) [4]VecSF {
-    const one: VecSF = @splat(1.0);
-    const inv6: VecSF = @splat(1.0 / 6.0);
-    const two3: VecSF = @splat(2.0 / 3.0);
-    const half: VecSF = @splat(0.5);
+inline fn basisVec(
+    comptime T: type,
+    comptime W: comptime_int,
+    tt: @Vector(W, T),
+) [4]@Vector(W, T) {
+    const VecWT = @Vector(W, T);
+    const one: VecWT = @splat(1.0);
+    const inv6: VecWT = @splat(1.0 / 6.0);
+    const two3: VecWT = @splat(2.0 / 3.0);
+    const half: VecWT = @splat(0.5);
     const one_m_t = one - tt;
     const t_sq = tt * tt;
     const t_cu = t_sq * tt;
     return .{
         inv6 * one_m_t * one_m_t * one_m_t,
         two3 - t_sq + half * t_cu,
-        inv6 * (one + @as(VecSF, @splat(3.0)) * (tt + t_sq - t_cu)),
+        inv6 * (one + @as(VecWT, @splat(3.0)) * (tt + t_sq - t_cu)),
         inv6 * t_cu,
     };
 }
 
-inline fn basisDerivVec(tt: VecSF) [4]VecSF {
-    const one: VecSF = @splat(1.0);
-    const half: VecSF = @splat(0.5);
+inline fn basisDerivVec(
+    comptime T: type,
+    comptime W: comptime_int,
+    tt: @Vector(W, T),
+) [4]@Vector(W, T) {
+    const VecWT = @Vector(W, T);
+    const one: VecWT = @splat(1.0);
+    const half: VecWT = @splat(0.5);
     const one_m_t = one - tt;
     const t_sq = tt * tt;
     return .{
-        @as(VecSF, @splat(-0.5)) * one_m_t * one_m_t,
-        @as(VecSF, @splat(1.5)) * t_sq - @as(VecSF, @splat(2.0)) * tt,
-        half + tt - @as(VecSF, @splat(1.5)) * t_sq,
+        @as(VecWT, @splat(-0.5)) * one_m_t * one_m_t,
+        @as(VecWT, @splat(1.5)) * t_sq - @as(VecWT, @splat(2.0)) * tt,
+        half + tt - @as(VecWT, @splat(1.5)) * t_sq,
         half * t_sq,
     };
 }
 
 pub inline fn evalBsplineVec(
-    bs: *const interp_mod.Bspline,
-    subpx_x: VecSF,
-    subpx_y: VecSF,
-) VecSF {
-    const zero: VecSF = @splat(0.0);
-    const max_x: VecSF = @splat(@as(F, @floatFromInt(bs.px_hori - 1)));
-    const max_y: VecSF = @splat(@as(F, @floatFromInt(bs.px_vert - 1)));
+    comptime InterpF: type,
+    comptime W: comptime_int,
+    bs: *const interp_mod.Bspline(InterpF),
+    subpx_x: @Vector(W, InterpF),
+    subpx_y: @Vector(W, InterpF),
+) @Vector(W, InterpF) {
+    const VecWF = @Vector(W, InterpF);
+    const VecWU = @Vector(W, usize);
+    const zero: VecWF = @splat(0.0);
+    const max_x: VecWF = @splat(@as(InterpF, @floatFromInt(bs.px_hori - 1)));
+    const max_y: VecWF = @splat(@as(InterpF, @floatFromInt(bs.px_vert - 1)));
 
     const clamped_x = @min(@max(subpx_x, zero), max_x);
     const clamped_y = @min(@max(subpx_y, zero), max_y);
 
-    const ix_base_v: VecSU = @intFromFloat(clamped_x);
-    const iy_base_v: VecSU = @intFromFloat(clamped_y);
-    const tx = clamped_x - @as(VecSF, @floatFromInt(ix_base_v));
-    const ty = clamped_y - @as(VecSF, @floatFromInt(iy_base_v));
+    const ix_base_v: VecWU = @intFromFloat(clamped_x);
+    const iy_base_v: VecWU = @intFromFloat(clamped_y);
+    const tx = clamped_x - @as(VecWF, @floatFromInt(ix_base_v));
+    const ty = clamped_y - @as(VecWF, @floatFromInt(iy_base_v));
 
-    const bx = basisVec(tx);
-    const by = basisVec(ty);
+    const bx = basisVec(InterpF, W, tx);
+    const by = basisVec(InterpF, W, ty);
 
     const stride = bs.padded_hori;
     const coeffs = bs.coeff_padded;
 
-    const ix_arr: [S]usize = ix_base_v;
-    const iy_arr: [S]usize = iy_base_v;
+    const ix_arr: [W]usize = ix_base_v;
+    const iy_arr: [W]usize = iy_base_v;
 
-    var base_offs: [S]usize = undefined;
-    inline for (0..S) |ll| {
+    var base_offs: [W]usize = undefined;
+    inline for (0..W) |ll| {
         base_offs[ll] = (iy_arr[ll] + 1) * stride + (ix_arr[ll] + 1);
     }
 
-    var total: VecSF = @splat(0.0);
+    var total: VecWF = @splat(0.0);
     inline for (0..4) |rr| {
-        var row_acc: VecSF = @splat(0.0);
+        var row_acc: VecWF = @splat(0.0);
         const row_off = rr * stride;
         inline for (0..4) |cc| {
-            var c_arr: [S]F = undefined;
-            inline for (0..S) |ll| {
-                c_arr[ll] = @floatCast(coeffs[base_offs[ll] + row_off + cc]);
+            var c_arr: [W]InterpF = undefined;
+            inline for (0..W) |ll| {
+                c_arr[ll] = coeffs[base_offs[ll] + row_off + cc];
             }
-            const c_vec: VecSF = c_arr;
-            row_acc = @mulAdd(VecSF, c_vec, bx[cc], row_acc);
+            const c_vec: VecWF = c_arr;
+            row_acc = @mulAdd(VecWF, c_vec, bx[cc], row_acc);
         }
-        total = @mulAdd(VecSF, row_acc, by[rr], total);
+        total = @mulAdd(VecWF, row_acc, by[rr], total);
     }
     return total;
 }
 
 pub inline fn evalAndDerivsBsplineVec(
-    bs: *const interp_mod.Bspline,
-    subpx_x: VecSF,
-    subpx_y: VecSF,
-) InterpDerivsVec {
-    const zero: VecSF = @splat(0.0);
-    const max_x: VecSF = @splat(@as(F, @floatFromInt(bs.px_hori - 1)));
-    const max_y: VecSF = @splat(@as(F, @floatFromInt(bs.px_vert - 1)));
+    comptime InterpF: type,
+    comptime W: comptime_int,
+    bs: *const interp_mod.Bspline(InterpF),
+    subpx_x: @Vector(W, InterpF),
+    subpx_y: @Vector(W, InterpF),
+) InterpDerivsVec(InterpF, W) {
+    const VecWF = @Vector(W, InterpF);
+    const VecWU = @Vector(W, usize);
+    const zero: VecWF = @splat(0.0);
+    const max_x: VecWF = @splat(@as(InterpF, @floatFromInt(bs.px_hori - 1)));
+    const max_y: VecWF = @splat(@as(InterpF, @floatFromInt(bs.px_vert - 1)));
 
     const clamped_x = @min(@max(subpx_x, zero), max_x);
     const clamped_y = @min(@max(subpx_y, zero), max_y);
 
-    const ix_base_v: VecSU = @intFromFloat(clamped_x);
-    const iy_base_v: VecSU = @intFromFloat(clamped_y);
-    const tx = clamped_x - @as(VecSF, @floatFromInt(ix_base_v));
-    const ty = clamped_y - @as(VecSF, @floatFromInt(iy_base_v));
+    const ix_base_v: VecWU = @intFromFloat(clamped_x);
+    const iy_base_v: VecWU = @intFromFloat(clamped_y);
+    const tx = clamped_x - @as(VecWF, @floatFromInt(ix_base_v));
+    const ty = clamped_y - @as(VecWF, @floatFromInt(iy_base_v));
 
-    const bx = basisVec(tx);
-    const by = basisVec(ty);
-    const dbx = basisDerivVec(tx);
-    const dby = basisDerivVec(ty);
+    const bx = basisVec(InterpF, W, tx);
+    const by = basisVec(InterpF, W, ty);
+    const dbx = basisDerivVec(InterpF, W, tx);
+    const dby = basisDerivVec(InterpF, W, ty);
 
     const stride = bs.padded_hori;
     const coeffs = bs.coeff_padded;
 
-    const ix_arr: [S]usize = ix_base_v;
-    const iy_arr: [S]usize = iy_base_v;
+    const ix_arr: [W]usize = ix_base_v;
+    const iy_arr: [W]usize = iy_base_v;
 
-    var base_offs: [S]usize = undefined;
-    inline for (0..S) |ll| {
+    var base_offs: [W]usize = undefined;
+    inline for (0..W) |ll| {
         base_offs[ll] = (iy_arr[ll] + 1) * stride + (ix_arr[ll] + 1);
     }
 
-    var val: VecSF = @splat(0.0);
-    var dx: VecSF = @splat(0.0);
-    var dy: VecSF = @splat(0.0);
+    var val: VecWF = @splat(0.0);
+    var dx: VecWF = @splat(0.0);
+    var dy: VecWF = @splat(0.0);
     inline for (0..4) |rr| {
-        var row_v: VecSF = @splat(0.0);
-        var row_dx: VecSF = @splat(0.0);
+        var row_v: VecWF = @splat(0.0);
+        var row_dx: VecWF = @splat(0.0);
         const row_off = rr * stride;
         inline for (0..4) |cc| {
-            var c_arr: [S]F = undefined;
-            inline for (0..S) |ll| {
-                c_arr[ll] = @floatCast(coeffs[base_offs[ll] + row_off + cc]);
+            var c_arr: [W]InterpF = undefined;
+            inline for (0..W) |ll| {
+                c_arr[ll] = coeffs[base_offs[ll] + row_off + cc];
             }
-            const c_vec: VecSF = c_arr;
-            row_v = @mulAdd(VecSF, c_vec, bx[cc], row_v);
-            row_dx = @mulAdd(VecSF, c_vec, dbx[cc], row_dx);
+            const c_vec: VecWF = c_arr;
+            row_v = @mulAdd(VecWF, c_vec, bx[cc], row_v);
+            row_dx = @mulAdd(VecWF, c_vec, dbx[cc], row_dx);
         }
-        val = @mulAdd(VecSF, row_v, by[rr], val);
-        dx = @mulAdd(VecSF, row_dx, by[rr], dx);
-        dy = @mulAdd(VecSF, row_v, dby[rr], dy);
+        val = @mulAdd(VecWF, row_v, by[rr], val);
+        dx = @mulAdd(VecWF, row_dx, by[rr], dx);
+        dy = @mulAdd(VecWF, row_v, dby[rr], dy);
     }
     return .{ .val = val, .dx = dx, .dy = dy };
 }
 
 pub inline fn evalBsplineInner(
-    bs: *const interp_mod.Bspline,
-    subpx_x: f64,
-    subpx_y: f64,
-) f64 {
-    const Vec4 = @Vector(4, f64);
-    const max_x: f64 = @floatFromInt(bs.px_hori - 1);
-    const max_y: f64 = @floatFromInt(bs.px_vert - 1);
+    comptime InterpF: type,
+    bs: *const interp_mod.Bspline(InterpF),
+    subpx_x: InterpF,
+    subpx_y: InterpF,
+) InterpF {
+    const Vec4 = @Vector(4, InterpF);
+    const max_x: InterpF = @floatFromInt(bs.px_hori - 1);
+    const max_y: InterpF = @floatFromInt(bs.px_vert - 1);
     const clamped_x = std.math.clamp(subpx_x, 0.0, max_x);
     const clamped_y = std.math.clamp(subpx_y, 0.0, max_y);
 
     const ix_base: usize = @intFromFloat(clamped_x);
     const iy_base: usize = @intFromFloat(clamped_y);
-    const tx = clamped_x - @as(f64, @floatFromInt(ix_base));
-    const ty = clamped_y - @as(f64, @floatFromInt(iy_base));
+    const tx = clamped_x - @as(InterpF, @floatFromInt(ix_base));
+    const ty = clamped_y - @as(InterpF, @floatFromInt(iy_base));
 
     const one_m_tx = 1.0 - tx;
     const tx2 = tx * tx;
@@ -182,7 +198,7 @@ pub inline fn evalBsplineInner(
     const one_m_ty = 1.0 - ty;
     const ty2 = ty * ty;
     const ty3 = ty2 * ty;
-    const by = [4]f64{
+    const by = [4]InterpF{
         (1.0 / 6.0) * one_m_ty * one_m_ty * one_m_ty,
         (2.0 / 3.0) - ty2 + 0.5 * ty3,
         (1.0 / 6.0) * (1.0 + 3.0 * (ty + ty2 - ty3)),
@@ -206,20 +222,21 @@ pub inline fn evalBsplineInner(
 }
 
 pub inline fn evalAndDerivsBsplineInner(
-    bs: *const interp_mod.Bspline,
-    subpx_x: f64,
-    subpx_y: f64,
-) interp_mod.InterpVals {
-    const Vec4 = @Vector(4, f64);
-    const max_x: f64 = @floatFromInt(bs.px_hori - 1);
-    const max_y: f64 = @floatFromInt(bs.px_vert - 1);
+    comptime InterpF: type,
+    bs: *const interp_mod.Bspline(InterpF),
+    subpx_x: InterpF,
+    subpx_y: InterpF,
+) interp_mod.InterpVals(InterpF) {
+    const Vec4 = @Vector(4, InterpF);
+    const max_x: InterpF = @floatFromInt(bs.px_hori - 1);
+    const max_y: InterpF = @floatFromInt(bs.px_vert - 1);
     const clamped_x = std.math.clamp(subpx_x, 0.0, max_x);
     const clamped_y = std.math.clamp(subpx_y, 0.0, max_y);
 
     const ix_base: usize = @intFromFloat(clamped_x);
     const iy_base: usize = @intFromFloat(clamped_y);
-    const tx = clamped_x - @as(f64, @floatFromInt(ix_base));
-    const ty = clamped_y - @as(f64, @floatFromInt(iy_base));
+    const tx = clamped_x - @as(InterpF, @floatFromInt(ix_base));
+    const ty = clamped_y - @as(InterpF, @floatFromInt(iy_base));
 
     const one_m_tx = 1.0 - tx;
     const tx2 = tx * tx;
@@ -240,13 +257,13 @@ pub inline fn evalAndDerivsBsplineInner(
     const one_m_ty = 1.0 - ty;
     const ty2 = ty * ty;
     const ty3 = ty2 * ty;
-    const by = [4]f64{
+    const by = [4]InterpF{
         (1.0 / 6.0) * one_m_ty * one_m_ty * one_m_ty,
         (2.0 / 3.0) - ty2 + 0.5 * ty3,
         (1.0 / 6.0) * (1.0 + 3.0 * (ty + ty2 - ty3)),
         (1.0 / 6.0) * ty3,
     };
-    const dby = [4]f64{
+    const dby = [4]InterpF{
         -0.5 * one_m_ty * one_m_ty,
         1.5 * ty2 - 2.0 * ty,
         0.5 + ty - 1.5 * ty2,
@@ -280,26 +297,28 @@ pub inline fn evalAndDerivsBsplineInner(
 }
 
 pub inline fn evalVec(
-    interp: *const interp_mod.Interpolator,
-    subpx_x: VecSF,
-    subpx_y: VecSF,
-) VecSF {
+    comptime InterpF: type,
+    comptime W: comptime_int,
+    interp: *const interp_mod.Interpolator(InterpF),
+    subpx_x: @Vector(W, InterpF),
+    subpx_y: @Vector(W, InterpF),
+) @Vector(W, InterpF) {
     return switch (interp.*) {
         .bspline => |*bs| if (comptime buildconfig.bspline_simd_mode == .inner) blk: {
-            const x_arr: [S]F = subpx_x;
-            const y_arr: [S]F = subpx_y;
-            var out: [S]F = undefined;
-            inline for (0..S) |ll| {
-                out[ll] = @floatCast(evalBsplineInner(bs, x_arr[ll], y_arr[ll]));
+            const x_arr: [W]InterpF = subpx_x;
+            const y_arr: [W]InterpF = subpx_y;
+            var out: [W]InterpF = undefined;
+            inline for (0..W) |ll| {
+                out[ll] = evalBsplineInner(InterpF, bs, x_arr[ll], y_arr[ll]);
             }
             break :blk out;
-        } else evalBsplineVec(bs, subpx_x, subpx_y),
+        } else evalBsplineVec(InterpF, W, bs, subpx_x, subpx_y),
         .hermite => |*hm| blk: {
-            const x_arr: [S]F = subpx_x;
-            const y_arr: [S]F = subpx_y;
-            var out: [S]F = undefined;
-            inline for (0..S) |ll| {
-                out[ll] = @floatCast(hm.eval(x_arr[ll], y_arr[ll]));
+            const x_arr: [W]InterpF = subpx_x;
+            const y_arr: [W]InterpF = subpx_y;
+            var out: [W]InterpF = undefined;
+            inline for (0..W) |ll| {
+                out[ll] = hm.eval(x_arr[ll], y_arr[ll]);
             }
             break :blk out;
         },
@@ -307,36 +326,38 @@ pub inline fn evalVec(
 }
 
 pub inline fn evalAndDerivsVec(
-    interp: *const interp_mod.Interpolator,
-    subpx_x: VecSF,
-    subpx_y: VecSF,
-) InterpDerivsVec {
+    comptime InterpF: type,
+    comptime W: comptime_int,
+    interp: *const interp_mod.Interpolator(InterpF),
+    subpx_x: @Vector(W, InterpF),
+    subpx_y: @Vector(W, InterpF),
+) InterpDerivsVec(InterpF, W) {
     return switch (interp.*) {
         .bspline => |*bs| if (comptime buildconfig.bspline_simd_mode == .inner) blk: {
-            const x_arr: [S]F = subpx_x;
-            const y_arr: [S]F = subpx_y;
-            var v_arr: [S]F = undefined;
-            var dx_arr: [S]F = undefined;
-            var dy_arr: [S]F = undefined;
-            inline for (0..S) |ll| {
-                const res = evalAndDerivsBsplineInner(bs, x_arr[ll], y_arr[ll]);
-                v_arr[ll] = @floatCast(res.f);
-                dx_arr[ll] = @floatCast(res.dfdx);
-                dy_arr[ll] = @floatCast(res.dfdy);
+            const x_arr: [W]InterpF = subpx_x;
+            const y_arr: [W]InterpF = subpx_y;
+            var v_arr: [W]InterpF = undefined;
+            var dx_arr: [W]InterpF = undefined;
+            var dy_arr: [W]InterpF = undefined;
+            inline for (0..W) |ll| {
+                const res = evalAndDerivsBsplineInner(InterpF, bs, x_arr[ll], y_arr[ll]);
+                v_arr[ll] = res.f;
+                dx_arr[ll] = res.dfdx;
+                dy_arr[ll] = res.dfdy;
             }
             break :blk .{ .val = v_arr, .dx = dx_arr, .dy = dy_arr };
-        } else evalAndDerivsBsplineVec(bs, subpx_x, subpx_y),
+        } else evalAndDerivsBsplineVec(InterpF, W, bs, subpx_x, subpx_y),
         .hermite => |*hm| blk: {
-            const x_arr: [S]F = subpx_x;
-            const y_arr: [S]F = subpx_y;
-            var v_arr: [S]F = undefined;
-            var dx_arr: [S]F = undefined;
-            var dy_arr: [S]F = undefined;
-            inline for (0..S) |ll| {
+            const x_arr: [W]InterpF = subpx_x;
+            const y_arr: [W]InterpF = subpx_y;
+            var v_arr: [W]InterpF = undefined;
+            var dx_arr: [W]InterpF = undefined;
+            var dy_arr: [W]InterpF = undefined;
+            inline for (0..W) |ll| {
                 const res = hm.evalAndDerivs(x_arr[ll], y_arr[ll]);
-                v_arr[ll] = @floatCast(res.f);
-                dx_arr[ll] = @floatCast(res.dfdx);
-                dy_arr[ll] = @floatCast(res.dfdy);
+                v_arr[ll] = res.f;
+                dx_arr[ll] = res.dfdx;
+                dy_arr[ll] = res.dfdy;
             }
             break :blk .{ .val = v_arr, .dx = dx_arr, .dy = dy_arr };
         },

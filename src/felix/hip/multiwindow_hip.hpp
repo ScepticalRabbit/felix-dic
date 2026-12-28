@@ -206,8 +206,10 @@ __global__ void mwExtractAndNormKernel(
                     w_sum_y += prev_v[nidx] * w;
                     w_tot += w;
                 }
-                pu = w_sum_x / w_tot;
-                pv = w_sum_y / w_tot;
+                if (w_tot > static_cast<T>(0.0) && isfinite(w_tot)) {
+                    pu = w_sum_x / w_tot;
+                    pv = w_sum_y / w_tot;
+                }
             }
         }
         s_prev_u = pu;
@@ -395,7 +397,7 @@ __global__ void mwPeakSubpxKernel(
             for (int dx = -1; dx <= 1; ++dx) {
                 const int xw = (x0 + dx + search_area) % search_area;
                 T v = cc[static_cast<size_t>(yw) * search_area + static_cast<size_t>(xw)];
-                if (v <= static_cast<T>(0.0)) {
+                if (!(v > static_cast<T>(0.0))) {
                     v = static_cast<T>(1e-6);
                 }
                 z[k++] = log(v);
@@ -926,7 +928,7 @@ int runMultiwindowOnDeviceImpl(
                 prev_dev.d_coords,
                 prev_dev.d_u,
                 prev_dev.d_v,
-                lvl > 0 ? 1 : 0,
+                (lvl > 0 && prev_dev.d_coords != nullptr) ? 1 : 0,
                 chunk_start,
                 chunk_count,
                 desc.ss_size,

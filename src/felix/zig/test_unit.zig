@@ -47,7 +47,7 @@ test "Bspline and Hermite interpolation and finite-difference derivatives" {
 
     const routines = [_]felix.InterpRoutine{ .bspline, .hermite };
     for (routines) |routine| {
-        var interp = try interp_mod.Interpolator.init(allocator, null, routine, img);
+        var interp = try interp_mod.Interpolator(f64).init(allocator, null, routine, img);
         defer interp.deinit(allocator);
 
         // Exact reproduction at interior integer pixel centers
@@ -80,14 +80,15 @@ test "PocketFFT 2D cross-correlation subpixel peak recovery" {
     var def_img = try makeSyntheticSpeckle(allocator, 96, 96, true_u, true_v);
     defer felix.deinitImage(allocator, &def_img);
 
-    var interp_ref = try interp_mod.Interpolator.init(allocator, null, .bspline, ref_img);
+    var interp_ref = try interp_mod.Interpolator(f64).init(allocator, null, .bspline, ref_img);
     defer interp_ref.deinit(allocator);
-    var interp_def = try interp_mod.Interpolator.init(allocator, null, .bspline, def_img);
+    var interp_def = try interp_mod.Interpolator(f64).init(allocator, null, .bspline, def_img);
     defer interp_def.deinit(allocator);
 
     var ws_f64 = try fourier.FftWorkspace(f64).init(allocator, 64, 64);
     defer ws_f64.deinit(allocator);
     const peak_f64 = ws_f64.singleWindowFftccPeakCentre(
+        f64,
         48.0,
         48.0,
         0.0,
@@ -103,6 +104,7 @@ test "PocketFFT 2D cross-correlation subpixel peak recovery" {
     var ws_f32 = try fourier.FftWorkspace(f32).init(allocator, 64, 64);
     defer ws_f32.deinit(allocator);
     const peak_f32 = ws_f32.singleWindowFftccPeakCentre(
+        f64,
         48.0,
         48.0,
         0.0,

@@ -206,6 +206,15 @@ int felix_hip_raster_f64(
     FelixHipResultsF64* results_out
 );
 
+int felix_hip_raster_mixed(
+    const float* img_ref,
+    const float* img_def,
+    const FelixHipRasterConfigF64* cfg,
+    const FelixHipMwLevelF32* levels,
+    size_t num_levels,
+    FelixHipResultsF64* results_out
+);
+
 /* Full single-shot VRAM pipeline: B-spline + Multiwindow hipFFT + Raster + Sparse Repair. */
 int felix_hip_raster_repair_f32(
     const float* img_ref,
@@ -223,6 +232,17 @@ int felix_hip_raster_repair_f64(
     const double* img_def,
     const FelixHipRasterConfigF64* cfg,
     const FelixHipMwLevelF64* levels,
+    size_t num_levels,
+    const uint8_t* finest_neigh_count,
+    const int32_t* finest_neigh,
+    FelixHipResultsF64* results_out
+);
+
+int felix_hip_raster_repair_mixed(
+    const float* img_ref,
+    const float* img_def,
+    const FelixHipRasterConfigF64* cfg,
+    const FelixHipMwLevelF32* levels,
     size_t num_levels,
     const uint8_t* finest_neigh_count,
     const int32_t* finest_neigh,

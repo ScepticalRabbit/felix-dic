@@ -10,22 +10,12 @@ const build_options = @import("build_options").values;
 
 pub const SimdMode = buildoptions.SimdMode;
 pub const BsplineSimdMode = buildoptions.BsplineSimdMode;
-pub const Precision = buildoptions.Precision;
-
-pub const default_precision = switch (build_options.precision) {
-    .f32 => f32,
-    .f64 => f64,
-};
-
-pub const F = default_precision;
-pub const Scal = F;
-pub const Scalar = F;
 
 pub const default_simd: SimdMode = @field(SimdMode, @tagName(build_options.simd));
 pub const bspline_simd_mode: BsplineSimdMode =
     @field(BsplineSimdMode, @tagName(build_options.bspline_simd));
 
-fn defaultSimdVecWidthForPrecision(comptime T: type) comptime_int {
+pub fn simdWidthFor(comptime T: type) comptime_int {
     if (build_options.simd_vector_width > 0) {
         return @intCast(build_options.simd_vector_width);
     }
@@ -36,14 +26,22 @@ fn defaultSimdVecWidthForPrecision(comptime T: type) comptime_int {
     };
 }
 
-pub const SimdWidth: comptime_int = defaultSimdVecWidthForPrecision(F);
-pub const S: comptime_int = SimdWidth;
+pub const SimdWidthF32: comptime_int = simdWidthFor(f32);
+pub const SimdWidthF64: comptime_int = simdWidthFor(f64);
 pub const RgSimdWidth: comptime_int = @intCast(build_options.rg_simd_width);
 pub const gpu_enabled: bool = build_options.gpu;
 
-pub const VecSF = @Vector(S, F);
-pub const VecSU = @Vector(S, usize);
-pub const VecSI = @Vector(S, isize);
-pub const VecSI32 = @Vector(S, i32);
-pub const VecSB = @Vector(S, bool);
-pub const VecSU8 = @Vector(S, u8);
+pub const VecF32 = @Vector(SimdWidthF32, f32);
+pub const VecF64 = @Vector(SimdWidthF64, f64);
+
+pub fn VecF(comptime T: type) type {
+    return @Vector(simdWidthFor(T), T);
+}
+
+pub fn VecU(comptime T: type) type {
+    return @Vector(simdWidthFor(T), usize);
+}
+
+pub fn VecB(comptime T: type) type {
+    return @Vector(simdWidthFor(T), bool);
+}

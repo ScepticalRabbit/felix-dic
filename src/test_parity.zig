@@ -507,8 +507,13 @@ test "test_f32_and_f64_support_with_filter_and_fft" {
         }
     }
 
-    const fft_precs = [_]felix.FftPrecision{ .f32, .f64 };
-    for (fft_precs) |fft_prec| {
+    const prec_modes = [_]felix.PrecisionMode{
+        .pure_f32,
+        .pure_f64,
+        .hybrid_fft_f32,
+        .hybrid_solv_mixed,
+    };
+    for (prec_modes) |prec_mode| {
         for (OPTIMIZERS) |opt_kind| {
             var res = try felix.correlate2dImages(allocator, io, &imgs_f64, roi.mask, .{
                 .subset_size = 31,
@@ -516,7 +521,7 @@ test "test_f32_and_f64_support_with_filter_and_fft" {
                 .max_disp = 10,
                 .seed_strategy = .fft_multi_win,
                 .corr_strategy = .reliability,
-                .fft_precision = fft_prec,
+                .precision_mode = prec_mode,
                 .image_filter_kernel = 1,
                 .optimizer = opt_kind,
                 .num_threads = 1,

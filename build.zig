@@ -42,11 +42,6 @@ pub fn build(b: *std.Build) void {
     ) orelse false;
 
     const defaults: buildoptions.Options = .{};
-    const precision_opt = b.option(
-        buildoptions.Precision,
-        "precision",
-        "Floating-point precision: f32 or f64",
-    ) orelse defaults.precision;
     const simd_opt = b.option(
         buildoptions.SimdMode,
         "simd",
@@ -85,7 +80,6 @@ pub fn build(b: *std.Build) void {
 
     const cpu_opts = b.addOptions();
     cpu_opts.addOption(buildoptions.Options, "values", .{
-        .precision = precision_opt,
         .simd = simd_opt,
         .simd_vector_width = simd_width_opt,
         .bspline_simd = bspline_simd_opt,
@@ -96,7 +90,6 @@ pub fn build(b: *std.Build) void {
 
     const gpu_opts = b.addOptions();
     gpu_opts.addOption(buildoptions.Options, "values", .{
-        .precision = precision_opt,
         .simd = simd_opt,
         .simd_vector_width = simd_width_opt,
         .bspline_simd = bspline_simd_opt,
@@ -132,6 +125,11 @@ pub fn build(b: *std.Build) void {
         "-std=c++17",
         "-x",
         "hip",
+        "-MMD",
+        "-MF",
+    });
+    _ = compile_hip.addDepFileOutputArg("felix_hip.d");
+    compile_hip.addArgs(&.{
         b.fmt("--offload-arch={s}", .{gpu_arch}),
         b.fmt("-I{s}", .{rocm_inc}),
         "-Isrc/felix/hip",

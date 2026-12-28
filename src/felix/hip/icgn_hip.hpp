@@ -45,6 +45,9 @@ __device__ __forceinline__ bool factorCholesky6(const T A[6][6], T L[6][6]) {
             L[rr][cc] = static_cast<T>(0.0);
         }
     }
+    const T pivot_eps = (sizeof(T) == sizeof(float))
+        ? static_cast<T>(1e-12)
+        : static_cast<T>(1e-18);
     for (int ii = 0; ii < 6; ++ii) {
         for (int jj = 0; jj <= ii; ++jj) {
             T sum = A[ii][jj];
@@ -52,7 +55,7 @@ __device__ __forceinline__ bool factorCholesky6(const T A[6][6], T L[6][6]) {
                 sum -= L[ii][kk] * L[jj][kk];
             }
             if (ii == jj) {
-                if (!(sum > static_cast<T>(1e-18)) || !isfinite(sum)) {
+                if (!(sum > pivot_eps) || !isfinite(sum)) {
                     return false;
                 }
                 L[ii][jj] = sqrt(sum);
@@ -93,6 +96,9 @@ __device__ __forceinline__ bool solveLu6(const T A_in[6][6], const T b_in[6], T 
             A[rr][cc] = A_in[rr][cc];
         }
     }
+    const T pivot_eps = (sizeof(T) == sizeof(float))
+        ? static_cast<T>(1e-12)
+        : static_cast<T>(1e-18);
     for (int col = 0; col < 6; ++col) {
         int piv = col;
         T max_v = fabs(A[col][col]);
@@ -103,7 +109,7 @@ __device__ __forceinline__ bool solveLu6(const T A_in[6][6], const T b_in[6], T 
                 piv = row;
             }
         }
-        if (!(max_v > static_cast<T>(1e-18)) || !isfinite(max_v)) {
+        if (!(max_v > pivot_eps) || !isfinite(max_v)) {
             return false;
         }
         if (piv != col) {
@@ -136,7 +142,7 @@ __device__ __forceinline__ bool solveLu6(const T A_in[6][6], const T b_in[6], T 
 }
 
 template <typename T>
-__device__ __forceinline__ void composeInverseAffine(
+__device__ __forceinline__ bool composeInverseAffine(
     const T params[6],
     const T delta_p[6],
     T out[6]
@@ -152,6 +158,12 @@ __device__ __forceinline__ void composeInverseAffine(
     const T b11 = static_cast<T>(1.0) + delta_p[5];
 
     const T det_b = b00 * b11 - b01 * b10;
+    if (!(fabs(det_b) > static_cast<T>(1e-12)) || !isfinite(det_b)) {
+        for (int kk = 0; kk < 6; ++kk) {
+            out[kk] = params[kk];
+        }
+        return false;
+    }
     const T inv_b00 = b11 / det_b;
     const T inv_b01 = -b01 / det_b;
     const T inv_b10 = -b10 / det_b;
@@ -168,95 +180,105 @@ __device__ __forceinline__ void composeInverseAffine(
     out[3] = c01;
     out[4] = c10;
     out[5] = c11 - static_cast<T>(1.0);
+    return isfinite(out[0]) && isfinite(out[1]) &&
+           isfinite(out[2]) && isfinite(out[3]) &&
+           isfinite(out[4]) && isfinite(out[5]);
 }
 
-template <typename T>
+template <typename InterpT, typename SolverT>
 __device__ __forceinline__ bool evalZnssdCostCollaborative(
-    const T* __restrict__ coeff_def,
+    const InterpT* __restrict__ coeff_def,
     int px_hori,
     int px_vert,
-    T cx,
-    T cy,
+    SolverT cx,
+    SolverT cy,
     int ss_size,
-    const T params[6],
-    const T* s_f_norm,
-    T* s_g,
-    T* s_reduce,
-    T* mean_def_out,
-    T* norm_def_out,
-    T* cost_out
+    const SolverT params[6],
+    const SolverT* s_f_norm,
+    SolverT* s_g,
+    SolverT* s_reduce,
+    SolverT* mean_def_out,
+    SolverT* norm_def_out,
+    SolverT* cost_out
 ) {
     const int num_px = ss_size * ss_size;
-    const T half = static_cast<T>(ss_size / 2);
+    const SolverT half = static_cast<SolverT>(ss_size / 2);
 
-    T local_sum = static_cast<T>(0.0);
+    SolverT local_sum = static_cast<SolverT>(0.0);
     for (int idx = static_cast<int>(threadIdx.x); idx < num_px; idx += static_cast<int>(blockDim.x)) {
         const int yy = idx / ss_size;
         const int xx = idx - yy * ss_size;
-        const T lx = static_cast<T>(xx) - half;
-        const T ly = static_cast<T>(yy) - half;
-        const T wx = params[0] + (static_cast<T>(1.0) + params[2]) * lx + params[3] * ly;
-        const T wy = params[1] + params[4] * lx + (static_cast<T>(1.0) + params[5]) * ly;
-        const T gv = evalBspline<T>(coeff_def, px_hori, px_vert, cx + wx, cy + wy);
+        const SolverT lx = static_cast<SolverT>(xx) - half;
+        const SolverT ly = static_cast<SolverT>(yy) - half;
+        const SolverT wx = params[0] + (static_cast<SolverT>(1.0) + params[2]) * lx + params[3] * ly;
+        const SolverT wy = params[1] + params[4] * lx + (static_cast<SolverT>(1.0) + params[5]) * ly;
+        const SolverT gv = static_cast<SolverT>(evalBspline<InterpT>(
+            coeff_def,
+            px_hori,
+            px_vert,
+            static_cast<InterpT>(cx + wx),
+            static_cast<InterpT>(cy + wy)
+        ));
         s_g[idx] = gv;
         local_sum += gv;
     }
-    const T mean_def = blockReduceSum<T>(local_sum, s_reduce) / static_cast<T>(num_px);
+    const SolverT mean_def = blockReduceSum<SolverT>(local_sum, s_reduce) / static_cast<SolverT>(num_px);
 
-    T local_sq = static_cast<T>(0.0);
+    SolverT local_sq = static_cast<SolverT>(0.0);
     for (int idx = static_cast<int>(threadIdx.x); idx < num_px; idx += static_cast<int>(blockDim.x)) {
-        const T diff = s_g[idx] - mean_def;
+        const SolverT diff = s_g[idx] - mean_def;
         local_sq += diff * diff;
     }
-    const T norm_def = sqrt(blockReduceSum<T>(local_sq, s_reduce));
+    const SolverT norm_def = sqrt(blockReduceSum<SolverT>(local_sq, s_reduce));
 
     *mean_def_out = mean_def;
     *norm_def_out = norm_def;
 
-    if (norm_def <= static_cast<T>(1e-12) || !isfinite(norm_def)) {
-        *cost_out = static_cast<T>(2.0);
+    if (norm_def <= static_cast<SolverT>(1e-12) || !isfinite(norm_def)) {
+        *cost_out = static_cast<SolverT>(2.0);
         return false;
     }
 
-    const T inv_norm_def = static_cast<T>(1.0) / norm_def;
-    T local_cost = static_cast<T>(0.0);
+    const SolverT inv_norm_def = static_cast<SolverT>(1.0) / norm_def;
+    SolverT local_cost = static_cast<SolverT>(0.0);
     for (int idx = static_cast<int>(threadIdx.x); idx < num_px; idx += static_cast<int>(blockDim.x)) {
-        const T def_v = (s_g[idx] - mean_def) * inv_norm_def;
-        const T resid = def_v - s_f_norm[idx];
+        const SolverT def_v = (s_g[idx] - mean_def) * inv_norm_def;
+        const SolverT resid = def_v - s_f_norm[idx];
         local_cost += resid * resid;
     }
-    const T cost = blockReduceSum<T>(local_cost, s_reduce);
+    const SolverT cost = blockReduceSum<SolverT>(local_cost, s_reduce);
     *cost_out = cost;
     return isfinite(cost);
 }
 
-template <typename T>
+template <typename InterpT, typename SolverT>
 __device__ __forceinline__ void solveAffineZnssdWorkgroup(
-    const T* __restrict__ coeff_ref,
-    const T* __restrict__ coeff_def,
+    const InterpT* __restrict__ coeff_ref,
+    const InterpT* __restrict__ coeff_def,
     int px_hori,
     int px_vert,
-    T cx,
-    T cy,
+    SolverT cx,
+    SolverT cy,
     int ss_size,
     int max_iter,
-    T precision,
-    T threshold,
-    const T init_params[6],
-    T* s_f_norm,
-    T* s_dx,
-    T* s_dy,
-    T* s_g,
-    T* out_u,
-    T* out_v,
-    T* out_cost,
-    T* out_ftol,
-    T* out_xtol,
+    SolverT precision,
+    SolverT threshold,
+    const SolverT init_params[6],
+    SolverT* s_f_norm,
+    SolverT* s_dx,
+    SolverT* s_dy,
+    SolverT* s_g,
+    SolverT* out_u,
+    SolverT* out_v,
+    SolverT* out_cost,
+    SolverT* out_ftol,
+    SolverT* out_xtol,
     int32_t* out_iter,
     uint8_t* out_converged,
     uint8_t* out_valid,
-    T out_p[6]
+    SolverT out_p[6]
 ) {
+    using T = SolverT;
     __shared__ T s_reduce[32];
     __shared__ T s_hess[6][6];
     __shared__ T s_chol[6][6];
@@ -289,17 +311,27 @@ __device__ __forceinline__ void solveAffineZnssdWorkgroup(
         const int xx = idx - yy * ss_size;
         const T lx = static_cast<T>(xx) - half;
         const T ly = static_cast<T>(yy) - half;
-        T fv = static_cast<T>(0.0);
-        T dx = static_cast<T>(0.0);
-        T dy = static_cast<T>(0.0);
-        evalBsplineAndDerivs<T>(coeff_ref, px_hori, px_vert, cx + lx, cy + ly, &fv, &dx, &dy);
+        InterpT fv_i = static_cast<InterpT>(0.0);
+        InterpT dx_i = static_cast<InterpT>(0.0);
+        InterpT dy_i = static_cast<InterpT>(0.0);
+        evalBsplineAndDerivs<InterpT>(
+            coeff_ref,
+            px_hori,
+            px_vert,
+            static_cast<InterpT>(cx + lx),
+            static_cast<InterpT>(cy + ly),
+            &fv_i,
+            &dx_i,
+            &dy_i
+        );
+        const T fv = static_cast<T>(fv_i);
         s_f_norm[idx] = fv;
-        s_dx[idx] = dx;
-        s_dy[idx] = dy;
+        s_dx[idx] = static_cast<T>(dx_i);
+        s_dy[idx] = static_cast<T>(dy_i);
         local_sum_f += fv;
     }
     const T sum_f = blockReduceSum<T>(local_sum_f, s_reduce);
-    if (sum_f == static_cast<T>(0.0)) {
+    if (sum_f == static_cast<T>(0.0) || !isfinite(sum_f)) {
         if (threadIdx.x == 0) {
             *out_u = static_cast<T>(0.0);
             *out_v = static_cast<T>(0.0);
@@ -413,7 +445,7 @@ __device__ __forceinline__ void solveAffineZnssdWorkgroup(
         T mean_def = static_cast<T>(0.0);
         T norm_def = static_cast<T>(1.0);
         T cur_cost = static_cast<T>(0.0);
-        const bool cur_valid = evalZnssdCostCollaborative<T>(
+        const bool cur_valid = evalZnssdCostCollaborative<InterpT, SolverT>(
             coeff_def,
             px_hori,
             px_vert,
@@ -469,15 +501,14 @@ __device__ __forceinline__ void solveAffineZnssdWorkgroup(
                     }
                 }
             }
-            composeInverseAffine<T>(s_params, s_delta_p, s_trial_p);
-            s_backtrack_done = 0;
+            s_backtrack_done = composeInverseAffine<T>(s_params, s_delta_p, s_trial_p) ? 1 : 0;
         }
         __syncthreads();
 
         T trial_mean = static_cast<T>(0.0);
         T trial_norm = static_cast<T>(1.0);
-        T trial_cost = static_cast<T>(0.0);
-        bool trial_valid = evalZnssdCostCollaborative<T>(
+        T trial_cost = static_cast<T>(2.0);
+        bool trial_valid = (s_backtrack_done != 0) && evalZnssdCostCollaborative<InterpT, SolverT>(
             coeff_def,
             px_hori,
             px_vert,
@@ -501,10 +532,11 @@ __device__ __forceinline__ void solveAffineZnssdWorkgroup(
                 for (int kk = 0; kk < 6; ++kk) {
                     s_delta_p[kk] *= static_cast<T>(0.5);
                 }
-                composeInverseAffine<T>(s_params, s_delta_p, s_trial_p);
+                s_backtrack_done =
+                    composeInverseAffine<T>(s_params, s_delta_p, s_trial_p) ? 1 : 0;
             }
             __syncthreads();
-            trial_valid = evalZnssdCostCollaborative<T>(
+            trial_valid = (s_backtrack_done != 0) && evalZnssdCostCollaborative<InterpT, SolverT>(
                 coeff_def,
                 px_hori,
                 px_vert,
@@ -556,7 +588,7 @@ __device__ __forceinline__ void solveAffineZnssdWorkgroup(
     T final_mean = static_cast<T>(0.0);
     T final_norm = static_cast<T>(1.0);
     T final_cost_znssd = static_cast<T>(0.0);
-    const bool final_ok = evalZnssdCostCollaborative<T>(
+    const bool final_ok = evalZnssdCostCollaborative<InterpT, SolverT>(
         coeff_def,
         px_hori,
         px_vert,
@@ -602,35 +634,36 @@ __device__ __forceinline__ void solveAffineZnssdWorkgroup(
     }
 }
 
-template <typename T>
+template <typename InterpT, typename SolverT>
 __global__ void rasterIcgnKernel(
-    const T* __restrict__ coeff_ref,
-    const T* __restrict__ coeff_def,
+    const InterpT* __restrict__ coeff_ref,
+    const InterpT* __restrict__ coeff_def,
     int px_hori,
     int px_vert,
-    const T* __restrict__ coords,
+    const InterpT* __restrict__ coords,
     const uint8_t* __restrict__ active_ss,
-    const T* __restrict__ init_u_arr,
-    const T* __restrict__ init_v_arr,
+    const InterpT* __restrict__ init_u_arr,
+    const InterpT* __restrict__ init_v_arr,
     size_t ss_offset,
     size_t num_ss,
     int ss_size,
     int max_iter,
-    T precision,
-    T threshold,
+    SolverT precision,
+    SolverT threshold,
     int out_of_frame_policy,
-    T* __restrict__ out_u,
-    T* __restrict__ out_v,
-    T* __restrict__ out_cost,
-    T* __restrict__ out_ftol,
-    T* __restrict__ out_xtol,
+    SolverT* __restrict__ out_u,
+    SolverT* __restrict__ out_v,
+    SolverT* __restrict__ out_cost,
+    SolverT* __restrict__ out_ftol,
+    SolverT* __restrict__ out_xtol,
     int32_t* __restrict__ out_iter,
     uint8_t* __restrict__ out_converged,
     uint8_t* __restrict__ out_valid,
-    T* __restrict__ out_p,
+    SolverT* __restrict__ out_p,
     uint32_t* __restrict__ failed_list,
     uint32_t* __restrict__ failed_count
 ) {
+    using T = SolverT;
     const size_t ss = ss_offset + static_cast<size_t>(blockIdx.x);
     if (ss >= num_ss) {
         return;
@@ -660,10 +693,10 @@ __global__ void rasterIcgnKernel(
         return;
     }
 
-    const T cx = coords[2 * ss];
-    const T cy = coords[2 * ss + 1];
-    const T iu = init_u_arr[ss];
-    const T iv = init_v_arr[ss];
+    const T cx = static_cast<T>(coords[2 * ss]);
+    const T cy = static_cast<T>(coords[2 * ss + 1]);
+    const T iu = static_cast<T>(init_u_arr[ss]);
+    const T iv = static_cast<T>(init_v_arr[ss]);
     const T half = static_cast<T>(ss_size / 2);
 
     if (isOutOfFrameDevice<T>(
@@ -708,7 +741,7 @@ __global__ void rasterIcgnKernel(
     uint8_t res_valid = 0;
     T res_p[6];
 
-    solveAffineZnssdWorkgroup<T>(
+    solveAffineZnssdWorkgroup<InterpT, SolverT>(
         coeff_ref,
         coeff_def,
         px_hori,
@@ -754,18 +787,18 @@ __global__ void rasterIcgnKernel(
     }
 }
 
-template <typename T>
+template <typename InterpT, typename SolverT>
 __global__ void buildRepairWaveKernel(
     const uint32_t* __restrict__ failed_list,
     uint32_t failed_count,
-    const T* __restrict__ coords,
+    const InterpT* __restrict__ coords,
     const uint8_t* __restrict__ active_ss,
     const uint8_t* __restrict__ neigh_count,
     const int32_t* __restrict__ neigh,
     const uint8_t* __restrict__ valid_match,
-    const T* __restrict__ cost,
-    const T* __restrict__ u_arr,
-    const T* __restrict__ v_arr,
+    const SolverT* __restrict__ cost,
+    const SolverT* __restrict__ u_arr,
+    const SolverT* __restrict__ v_arr,
     uint8_t* __restrict__ tried_mask,
     int px_hori,
     int px_vert,
@@ -775,6 +808,7 @@ __global__ void buildRepairWaveKernel(
     uint32_t* __restrict__ wave_nb,
     uint32_t* __restrict__ wave_len
 ) {
+    using T = SolverT;
     const uint32_t fi = blockIdx.x * blockDim.x + threadIdx.x;
     if (fi >= failed_count) {
         return;
@@ -801,8 +835,8 @@ __global__ void buildRepairWaveKernel(
         const T half = static_cast<T>(ss_size / 2);
         if (isOutOfFrameDevice<T>(
                 out_of_frame_policy,
-                coords[2 * ss],
-                coords[2 * ss + 1],
+                static_cast<T>(coords[2 * ss]),
+                static_cast<T>(coords[2 * ss + 1]),
                 u_arr[best_nb],
                 v_arr[best_nb],
                 half,
@@ -818,31 +852,32 @@ __global__ void buildRepairWaveKernel(
     }
 }
 
-template <typename T>
+template <typename InterpT, typename SolverT>
 __global__ void sparseRepairIcgnKernel(
-    const T* __restrict__ coeff_ref,
-    const T* __restrict__ coeff_def,
+    const InterpT* __restrict__ coeff_ref,
+    const InterpT* __restrict__ coeff_def,
     int px_hori,
     int px_vert,
-    const T* __restrict__ coords,
+    const InterpT* __restrict__ coords,
     const uint32_t* __restrict__ wave_ss,
     const uint32_t* __restrict__ wave_nb,
     uint32_t wave_len,
     int ss_size,
     int max_iter,
-    T precision,
-    T threshold,
-    T* __restrict__ out_u,
-    T* __restrict__ out_v,
-    T* __restrict__ out_cost,
-    T* __restrict__ out_ftol,
-    T* __restrict__ out_xtol,
+    SolverT precision,
+    SolverT threshold,
+    SolverT* __restrict__ out_u,
+    SolverT* __restrict__ out_v,
+    SolverT* __restrict__ out_cost,
+    SolverT* __restrict__ out_ftol,
+    SolverT* __restrict__ out_xtol,
     int32_t* __restrict__ out_iter,
     uint8_t* __restrict__ out_converged,
     uint8_t* __restrict__ out_valid,
-    T* __restrict__ out_p,
+    SolverT* __restrict__ out_p,
     uint32_t* __restrict__ recovered_count
 ) {
+    using T = SolverT;
     const uint32_t wi = blockIdx.x;
     if (wi >= wave_len) {
         return;
@@ -858,8 +893,8 @@ __global__ void sparseRepairIcgnKernel(
     const uint32_t ss = wave_ss[wi];
     const uint32_t nb = wave_nb[wi];
 
-    const T cx = coords[2 * ss];
-    const T cy = coords[2 * ss + 1];
+    const T cx = static_cast<T>(coords[2 * ss]);
+    const T cy = static_cast<T>(coords[2 * ss + 1]);
     T init_p[6];
     for (int kk = 0; kk < 6; ++kk) {
         init_p[kk] = out_p[6 * nb + kk];
@@ -877,7 +912,7 @@ __global__ void sparseRepairIcgnKernel(
     uint8_t res_valid = 0;
     T res_p[6];
 
-    solveAffineZnssdWorkgroup<T>(
+    solveAffineZnssdWorkgroup<InterpT, SolverT>(
         coeff_ref,
         coeff_def,
         px_hori,

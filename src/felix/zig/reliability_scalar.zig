@@ -169,9 +169,11 @@ pub const QueueGlobal = struct {
 };
 
 fn retryWorkerRange(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     ss_grid: *const subset_mod.SubsetGrid,
     conf: config.Config,
     results_ref: *const results_mod.ResultArrays,
@@ -183,11 +185,11 @@ fn retryWorkerRange(
 ) void {
     const size_x: usize = @intCast(ss_grid.size_x);
     const size_y: usize = @intCast(ss_grid.size_y);
-    var ss_ref = subset_mod.Subset(f64, true).init(allocator, size_x, size_y) catch return;
+    var ss_ref = subset_mod.Subset(SolverF, true).init(allocator, size_x, size_y) catch return;
     defer ss_ref.deinit(allocator);
-    var ss_def = subset_mod.Subset(f64, true).init(allocator, size_x, size_y) catch return;
+    var ss_def = subset_mod.Subset(SolverF, true).init(allocator, size_x, size_y) catch return;
     defer ss_def.deinit(allocator);
-    var opt = optimizer_mod.Optimizer.init(
+    var opt = optimizer_mod.Optimizer(InterpF, SolverF).init(
         allocator,
         conf.optimizer,
         conf.shape_func,
@@ -204,7 +206,7 @@ fn retryWorkerRange(
         const cx = ss_grid.coords[2 * idx];
         const cy = ss_grid.coords[2 * idx + 1];
 
-        ss_ref.fillFromCentreCoords(cx, cy, interp_ref);
+        ss_ref.fillFromCentreCoords(InterpF, cx, cy, interp_ref);
         ss_ref.shiftToLocalCoordinates(cx, cy);
 
         _ = opt.averageParamsFromNeigh(
@@ -227,10 +229,12 @@ fn retryWorkerRange(
 }
 
 pub fn retryBadPoints(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     ss_grid: *const subset_mod.SubsetGrid,
     conf: config.Config,
     results_ref: *const results_mod.ResultArrays,
@@ -244,8 +248,8 @@ pub fn retryBadPoints(
 
     const Ctx = struct {
         allocator: std.mem.Allocator,
-        interp_ref: *const interp_mod.Interpolator,
-        interp_def: *const interp_mod.Interpolator,
+        interp_ref: *const interp_mod.Interpolator(InterpF),
+        interp_def: *const interp_mod.Interpolator(InterpF),
         ss_grid: *const subset_mod.SubsetGrid,
         conf: config.Config,
         results_ref: *const results_mod.ResultArrays,
@@ -256,6 +260,8 @@ pub fn retryBadPoints(
         fn run(ctx_ptr: *anyopaque, _: usize, start_idx: usize, end_idx: usize) void {
             const ctx: *@This() = @ptrCast(@alignCast(ctx_ptr));
             retryWorkerRange(
+                InterpF,
+                SolverF,
                 ctx.allocator,
                 ctx.interp_ref,
                 ctx.interp_def,

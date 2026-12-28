@@ -6,13 +6,7 @@
 // --------------------------------------------------------------------------------------
 
 const std = @import("std");
-const build_options = @import("build_options").values;
 const hip_c = @import("felix_hip_c");
-
-pub const F = switch (build_options.precision) {
-    .f32 => f32,
-    .f64 => f64,
-};
 
 pub const HipError = error{
     HipRuntimeError,
@@ -22,36 +16,40 @@ pub const HipError = error{
     OutOfMemory,
 };
 
-pub const MwLevelDesc = struct {
-    num_ss: usize,
-    grid_nx: i32,
-    grid_ny: i32,
-    step: i32,
-    ss_size: i32,
-    search_area: i32,
-    coords: []const F,
-    active_ss: []const u8,
-    mask: []const i32,
-    seed_count: ?[]const u8,
-    seed_idx: ?[]const i32,
-};
+pub fn MwLevelDesc(comptime T: type) type {
+    return struct {
+        num_ss: usize,
+        grid_nx: i32,
+        grid_ny: i32,
+        step: i32,
+        ss_size: i32,
+        search_area: i32,
+        coords: []const T,
+        active_ss: []const u8,
+        mask: []const i32,
+        seed_count: ?[]const u8,
+        seed_idx: ?[]const i32,
+    };
+}
 
-pub const RasterConfig = struct {
-    px_hori: i32,
-    px_vert: i32,
-    ss_size: i32,
-    max_iter: i32,
-    out_of_frame_policy: i32,
-    fft_filter: bool,
-    fft_filter_radius: i32,
-    gpu_chunk_size: i32 = 65536,
-    fft_use_f32: bool = true,
-    temporal_seeding: bool = false,
-    precision: F,
-    threshold: F,
-    fft_filter_threshold: F,
-    fft_filter_corr_power: F,
-};
+pub fn RasterConfig(comptime T: type) type {
+    return struct {
+        px_hori: i32,
+        px_vert: i32,
+        ss_size: i32,
+        max_iter: i32,
+        out_of_frame_policy: i32,
+        fft_filter: bool,
+        fft_filter_radius: i32,
+        gpu_chunk_size: i32 = 65536,
+        fft_use_f32: bool = true,
+        temporal_seeding: bool = false,
+        precision: T,
+        threshold: T,
+        fft_filter_threshold: T,
+        fft_filter_corr_power: T,
+    };
+}
 
 pub const Timings = hip_c.FelixHipTimings;
 pub const Workspace = hip_c.FelixHipWorkspace;
@@ -64,19 +62,21 @@ pub fn destroyWorkspace(ws: *Workspace) void {
     hip_c.felix_hip_workspace_destroy(ws);
 }
 
-pub const RasterResults = struct {
-    u: []F,
-    v: []F,
-    cost: []F,
-    ftol: []F,
-    xtol: []F,
-    iter: []i32,
-    converged: []u8,
-    valid_match: []u8,
-    p: []F,
-    timings: ?*Timings = null,
-    workspace: ?*Workspace = null,
-};
+pub fn RasterResults(comptime T: type) type {
+    return struct {
+        u: []T,
+        v: []T,
+        cost: []T,
+        ftol: []T,
+        xtol: []T,
+        iter: []i32,
+        converged: []u8,
+        valid_match: []u8,
+        p: []T,
+        timings: ?*Timings = null,
+        workspace: ?*Workspace = null,
+    };
+}
 
 pub fn checkStatus(status: c_int) HipError!void {
     return switch (status) {
@@ -90,14 +90,15 @@ pub fn checkStatus(status: c_int) HipError!void {
 }
 
 pub fn smokeAdd(
-    lhs: []const F,
-    rhs: []const F,
-    out: []F,
+    comptime T: type,
+    lhs: []const T,
+    rhs: []const T,
+    out: []T,
 ) HipError!void {
     if (lhs.len != rhs.len or lhs.len != out.len) {
         return error.HipInvalidArgument;
     }
-    const status = switch (F) {
+    const status = switch (T) {
         f32 => hip_c.felix_hip_smoke_add_f32(lhs.ptr, rhs.ptr, out.ptr, lhs.len),
         f64 => hip_c.felix_hip_smoke_add_f64(lhs.ptr, rhs.ptr, out.ptr, lhs.len),
         else => @compileError("Unsupported Felix GPU floating-point type."),
@@ -106,15 +107,16 @@ pub fn smokeAdd(
 }
 
 pub fn smokeFftRoundtrip(
+    comptime T: type,
     rows: usize,
     cols: usize,
-    input: []const F,
-    out: []F,
+    input: []const T,
+    out: []T,
 ) HipError!void {
     if (input.len != rows * cols or out.len != rows * cols) {
         return error.HipInvalidArgument;
     }
-    const status = switch (F) {
+    const status = switch (T) {
         f32 => hip_c.felix_hip_smoke_fft_f32(rows, cols, input.ptr, out.ptr),
         f64 => hip_c.felix_hip_smoke_fft_f64(rows, cols, input.ptr, out.ptr),
         else => @compileError("Unsupported Felix GPU floating-point type."),
@@ -123,16 +125,17 @@ pub fn smokeFftRoundtrip(
 }
 
 pub fn bsplinePrefilter(
+    comptime T: type,
     width: usize,
     height: usize,
-    img_in: []const F,
-    coeff_padded_out: []F,
+    img_in: []const T,
+    coeff_padded_out: []T,
 ) HipError!void {
     const padded_len = (width + 4) * (height + 4);
     if (img_in.len != width * height or coeff_padded_out.len != padded_len) {
         return error.HipInvalidArgument;
     }
-    const status = switch (F) {
+    const status = switch (T) {
         f32 => hip_c.felix_hip_bspline_prefilter_f32(
             width,
             height,
@@ -150,7 +153,7 @@ pub fn bsplinePrefilter(
     try checkStatus(status);
 }
 
-fn toCLevel(comptime CLevelT: type, lvl: MwLevelDesc) CLevelT {
+fn toCLevel(comptime T: type, comptime CLevelT: type, lvl: MwLevelDesc(T)) CLevelT {
     return .{
         .num_ss = lvl.num_ss,
         .grid_nx = lvl.grid_nx,
@@ -172,7 +175,7 @@ fn toCLevel(comptime CLevelT: type, lvl: MwLevelDesc) CLevelT {
     };
 }
 
-fn toCConfig(comptime CCfgT: type, cfg: RasterConfig) CCfgT {
+fn toCConfig(comptime T: type, comptime CCfgT: type, cfg: RasterConfig(T)) CCfgT {
     return .{
         .px_hori = cfg.px_hori,
         .px_vert = cfg.px_vert,
@@ -192,25 +195,26 @@ fn toCConfig(comptime CCfgT: type, cfg: RasterConfig) CCfgT {
 }
 
 pub fn runMultiwindow(
+    comptime T: type,
     allocator: std.mem.Allocator,
-    img_ref: []const F,
-    img_def: []const F,
-    cfg: RasterConfig,
-    levels: []const MwLevelDesc,
-    finest_u_out: []F,
-    finest_v_out: []F,
+    img_ref: []const T,
+    img_def: []const T,
+    cfg: RasterConfig(T),
+    levels: []const MwLevelDesc(T),
+    finest_u_out: []T,
+    finest_v_out: []T,
 ) HipError!void {
     if (levels.len == 0) {
         return error.HipInvalidArgument;
     }
-    const status = switch (F) {
+    const status = switch (T) {
         f32 => blk: {
             const c_levels = try allocator.alloc(hip_c.FelixHipMwLevelF32, levels.len);
             defer allocator.free(c_levels);
             for (levels, 0..) |lvl, ii| {
-                c_levels[ii] = toCLevel(hip_c.FelixHipMwLevelF32, lvl);
+                c_levels[ii] = toCLevel(f32, hip_c.FelixHipMwLevelF32, lvl);
             }
-            const c_cfg = toCConfig(hip_c.FelixHipRasterConfigF32, cfg);
+            const c_cfg = toCConfig(f32, hip_c.FelixHipRasterConfigF32, cfg);
             break :blk hip_c.felix_hip_multiwindow_f32(
                 img_ref.ptr,
                 img_def.ptr,
@@ -225,9 +229,9 @@ pub fn runMultiwindow(
             const c_levels = try allocator.alloc(hip_c.FelixHipMwLevelF64, levels.len);
             defer allocator.free(c_levels);
             for (levels, 0..) |lvl, ii| {
-                c_levels[ii] = toCLevel(hip_c.FelixHipMwLevelF64, lvl);
+                c_levels[ii] = toCLevel(f64, hip_c.FelixHipMwLevelF64, lvl);
             }
-            const c_cfg = toCConfig(hip_c.FelixHipRasterConfigF64, cfg);
+            const c_cfg = toCConfig(f64, hip_c.FelixHipRasterConfigF64, cfg);
             break :blk hip_c.felix_hip_multiwindow_f64(
                 img_ref.ptr,
                 img_def.ptr,
@@ -244,107 +248,146 @@ pub fn runMultiwindow(
 }
 
 pub fn runRaster(
+    comptime InterpT: type,
+    comptime SolverT: type,
     allocator: std.mem.Allocator,
-    img_ref: []const F,
-    img_def: []const F,
-    cfg: RasterConfig,
-    levels: []const MwLevelDesc,
+    img_ref: []const InterpT,
+    img_def: []const InterpT,
+    cfg: RasterConfig(SolverT),
+    levels: []const MwLevelDesc(InterpT),
     do_repair: bool,
     finest_neigh_count: ?[]const u8,
     finest_neigh: ?[]const i32,
-    results_out: *RasterResults,
+    results_out: *RasterResults(SolverT),
 ) HipError!void {
     if (levels.len == 0) {
         return error.HipInvalidArgument;
     }
-    const status = switch (F) {
-        f32 => blk: {
-            const c_levels = try allocator.alloc(hip_c.FelixHipMwLevelF32, levels.len);
-            defer allocator.free(c_levels);
-            for (levels, 0..) |lvl, ii| {
-                c_levels[ii] = toCLevel(hip_c.FelixHipMwLevelF32, lvl);
-            }
-            const c_cfg = toCConfig(hip_c.FelixHipRasterConfigF32, cfg);
-            var c_res = hip_c.FelixHipResultsF32{
-                .u = results_out.u.ptr,
-                .v = results_out.v.ptr,
-                .cost = results_out.cost.ptr,
-                .ftol = results_out.ftol.ptr,
-                .xtol = results_out.xtol.ptr,
-                .iter = results_out.iter.ptr,
-                .converged = results_out.converged.ptr,
-                .valid_match = results_out.valid_match.ptr,
-                .p = results_out.p.ptr,
-                .timings = results_out.timings,
-                .workspace = results_out.workspace,
-            };
-            if (do_repair) {
-                const nc_ptr = if (finest_neigh_count) |nc| nc.ptr else null;
-                const nb_ptr = if (finest_neigh) |nb| nb.ptr else null;
-                break :blk hip_c.felix_hip_raster_repair_f32(
-                    img_ref.ptr,
-                    img_def.ptr,
-                    &c_cfg,
-                    c_levels.ptr,
-                    c_levels.len,
-                    nc_ptr,
-                    nb_ptr,
-                    &c_res,
-                );
-            }
-            break :blk hip_c.felix_hip_raster_f32(
+    const nc_ptr = if (finest_neigh_count) |nc| nc.ptr else null;
+    const nb_ptr = if (finest_neigh) |nb| nb.ptr else null;
+
+    const status = if (InterpT == f32 and SolverT == f32) blk: {
+        const c_levels = try allocator.alloc(hip_c.FelixHipMwLevelF32, levels.len);
+        defer allocator.free(c_levels);
+        for (levels, 0..) |lvl, ii| {
+            c_levels[ii] = toCLevel(f32, hip_c.FelixHipMwLevelF32, lvl);
+        }
+        const c_cfg = toCConfig(f32, hip_c.FelixHipRasterConfigF32, cfg);
+        var c_res = hip_c.FelixHipResultsF32{
+            .u = results_out.u.ptr,
+            .v = results_out.v.ptr,
+            .cost = results_out.cost.ptr,
+            .ftol = results_out.ftol.ptr,
+            .xtol = results_out.xtol.ptr,
+            .iter = results_out.iter.ptr,
+            .converged = results_out.converged.ptr,
+            .valid_match = results_out.valid_match.ptr,
+            .p = results_out.p.ptr,
+            .timings = results_out.timings,
+            .workspace = results_out.workspace,
+        };
+        if (do_repair) {
+            break :blk hip_c.felix_hip_raster_repair_f32(
                 img_ref.ptr,
                 img_def.ptr,
                 &c_cfg,
                 c_levels.ptr,
                 c_levels.len,
+                nc_ptr,
+                nb_ptr,
                 &c_res,
             );
-        },
-        f64 => blk: {
-            const c_levels = try allocator.alloc(hip_c.FelixHipMwLevelF64, levels.len);
-            defer allocator.free(c_levels);
-            for (levels, 0..) |lvl, ii| {
-                c_levels[ii] = toCLevel(hip_c.FelixHipMwLevelF64, lvl);
-            }
-            const c_cfg = toCConfig(hip_c.FelixHipRasterConfigF64, cfg);
-            var c_res = hip_c.FelixHipResultsF64{
-                .u = results_out.u.ptr,
-                .v = results_out.v.ptr,
-                .cost = results_out.cost.ptr,
-                .ftol = results_out.ftol.ptr,
-                .xtol = results_out.xtol.ptr,
-                .iter = results_out.iter.ptr,
-                .converged = results_out.converged.ptr,
-                .valid_match = results_out.valid_match.ptr,
-                .p = results_out.p.ptr,
-                .timings = results_out.timings,
-                .workspace = results_out.workspace,
-            };
-            if (do_repair) {
-                const nc_ptr = if (finest_neigh_count) |nc| nc.ptr else null;
-                const nb_ptr = if (finest_neigh) |nb| nb.ptr else null;
-                break :blk hip_c.felix_hip_raster_repair_f64(
-                    img_ref.ptr,
-                    img_def.ptr,
-                    &c_cfg,
-                    c_levels.ptr,
-                    c_levels.len,
-                    nc_ptr,
-                    nb_ptr,
-                    &c_res,
-                );
-            }
-            break :blk hip_c.felix_hip_raster_f64(
+        }
+        break :blk hip_c.felix_hip_raster_f32(
+            img_ref.ptr,
+            img_def.ptr,
+            &c_cfg,
+            c_levels.ptr,
+            c_levels.len,
+            &c_res,
+        );
+    } else if (InterpT == f64 and SolverT == f64) blk: {
+        const c_levels = try allocator.alloc(hip_c.FelixHipMwLevelF64, levels.len);
+        defer allocator.free(c_levels);
+        for (levels, 0..) |lvl, ii| {
+            c_levels[ii] = toCLevel(f64, hip_c.FelixHipMwLevelF64, lvl);
+        }
+        const c_cfg = toCConfig(f64, hip_c.FelixHipRasterConfigF64, cfg);
+        var c_res = hip_c.FelixHipResultsF64{
+            .u = results_out.u.ptr,
+            .v = results_out.v.ptr,
+            .cost = results_out.cost.ptr,
+            .ftol = results_out.ftol.ptr,
+            .xtol = results_out.xtol.ptr,
+            .iter = results_out.iter.ptr,
+            .converged = results_out.converged.ptr,
+            .valid_match = results_out.valid_match.ptr,
+            .p = results_out.p.ptr,
+            .timings = results_out.timings,
+            .workspace = results_out.workspace,
+        };
+        if (do_repair) {
+            break :blk hip_c.felix_hip_raster_repair_f64(
                 img_ref.ptr,
                 img_def.ptr,
                 &c_cfg,
                 c_levels.ptr,
                 c_levels.len,
+                nc_ptr,
+                nb_ptr,
                 &c_res,
             );
-        },
-        else => @compileError("Unsupported Felix GPU floating-point type."),
+        }
+        break :blk hip_c.felix_hip_raster_f64(
+            img_ref.ptr,
+            img_def.ptr,
+            &c_cfg,
+            c_levels.ptr,
+            c_levels.len,
+            &c_res,
+        );
+    } else if (InterpT == f32 and SolverT == f64) blk: {
+        const c_levels = try allocator.alloc(hip_c.FelixHipMwLevelF32, levels.len);
+        defer allocator.free(c_levels);
+        for (levels, 0..) |lvl, ii| {
+            c_levels[ii] = toCLevel(f32, hip_c.FelixHipMwLevelF32, lvl);
+        }
+        const c_cfg = toCConfig(f64, hip_c.FelixHipRasterConfigF64, cfg);
+        var c_res = hip_c.FelixHipResultsF64{
+            .u = results_out.u.ptr,
+            .v = results_out.v.ptr,
+            .cost = results_out.cost.ptr,
+            .ftol = results_out.ftol.ptr,
+            .xtol = results_out.xtol.ptr,
+            .iter = results_out.iter.ptr,
+            .converged = results_out.converged.ptr,
+            .valid_match = results_out.valid_match.ptr,
+            .p = results_out.p.ptr,
+            .timings = results_out.timings,
+            .workspace = results_out.workspace,
+        };
+        if (do_repair) {
+            break :blk hip_c.felix_hip_raster_repair_mixed(
+                img_ref.ptr,
+                img_def.ptr,
+                &c_cfg,
+                c_levels.ptr,
+                c_levels.len,
+                nc_ptr,
+                nb_ptr,
+                &c_res,
+            );
+        }
+        break :blk hip_c.felix_hip_raster_mixed(
+            img_ref.ptr,
+            img_def.ptr,
+            &c_cfg,
+            c_levels.ptr,
+            c_levels.len,
+            &c_res,
+        );
+    } else {
+        @compileError("Unsupported Felix GPU (InterpT, SolverT) precision pair.");
     };
     try checkStatus(status);
 }

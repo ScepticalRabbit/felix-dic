@@ -44,7 +44,7 @@ pub fn main(init: std.process.Init) !void {
     var out_dir: ?[]const u8 = null;
     var corr_strategy: felix.CorrStrategy = .reliability;
     var seed_strategy: felix.SeedStrategy = .fft_multi_win;
-    var fft_precision: felix.FftPrecision = .f32;
+    var precision_mode: felix.PrecisionMode = .hybrid_fft_f32;
 
     var args = try init.minimal.args.iterateAllocator(allocator);
     defer args.deinit();
@@ -71,10 +71,10 @@ pub fn main(init: std.process.Init) !void {
                     seed_strategy = .fft_multi_win;
                 }
             }
-        } else if (std.mem.eql(u8, arg, "--fft-precision")) {
+        } else if (std.mem.eql(u8, arg, "--precision-mode")) {
             if (args.next()) |v| {
-                fft_precision = std.meta.stringToEnum(felix.FftPrecision, v) orelse
-                    return error.InvalidFftPrecision;
+                precision_mode = std.meta.stringToEnum(felix.PrecisionMode, v) orelse
+                    return error.InvalidPrecisionMode;
             }
         }
     }
@@ -112,7 +112,7 @@ pub fn main(init: std.process.Init) !void {
         .optimizer = .icgn,
         .seed_strategy = seed_strategy,
         .corr_strategy = corr_strategy,
-        .fft_precision = fft_precision,
+        .precision_mode = precision_mode,
         .num_threads = threads,
         .seeds = &seeds,
     };

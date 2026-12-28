@@ -57,10 +57,12 @@ inline fn isOutOfFrame(
 }
 
 pub fn runRaster(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     ss_grid: *const subset_mod.SubsetGrid,
     conf: config.Config,
     results_def: *results_mod.ResultArrays,
@@ -71,8 +73,8 @@ pub fn runRaster(
 
     const Ctx = struct {
         allocator: std.mem.Allocator,
-        interp_ref: *const interp_mod.Interpolator,
-        interp_def: *const interp_mod.Interpolator,
+        interp_ref: *const interp_mod.Interpolator(InterpF),
+        interp_def: *const interp_mod.Interpolator(InterpF),
         ss_grid: *const subset_mod.SubsetGrid,
         conf: config.Config,
         results_def: *results_mod.ResultArrays,
@@ -81,13 +83,19 @@ pub fn runRaster(
             const ctx: *@This() = @ptrCast(@alignCast(ctx_ptr));
             const size_x: usize = @intCast(ctx.ss_grid.size_x);
             const size_y: usize = @intCast(ctx.ss_grid.size_y);
-            var ss_ref = subset_mod.Subset(f64, true).init(ctx.allocator, size_x, size_y) catch
-                return;
+            var ss_ref = subset_mod.Subset(SolverF, true).init(
+                ctx.allocator,
+                size_x,
+                size_y,
+            ) catch return;
             defer ss_ref.deinit(ctx.allocator);
-            var ss_def = subset_mod.Subset(f64, true).init(ctx.allocator, size_x, size_y) catch
-                return;
+            var ss_def = subset_mod.Subset(SolverF, true).init(
+                ctx.allocator,
+                size_x,
+                size_y,
+            ) catch return;
             defer ss_def.deinit(ctx.allocator);
-            var opt = optimizer_mod.Optimizer.init(
+            var opt = optimizer_mod.Optimizer(InterpF, SolverF).init(
                 ctx.allocator,
                 ctx.conf.optimizer,
                 ctx.conf.shape_func,
@@ -106,7 +114,7 @@ pub fn runRaster(
             var fft_f64: ?fourier_mod.FftWorkspace(f64) = null;
             defer if (fft_f64) |*ws| ws.deinit(ctx.allocator);
             if (ctx.conf.max_disp > 0) {
-                if (ctx.conf.fft_precision == .f32) {
+                if (ctx.conf.precision_mode.fftIsF32()) {
                     fft_f32 = fourier_mod.FftWorkspace(f32).init(
                         ctx.allocator,
                         win_x,
@@ -124,7 +132,7 @@ pub fn runRaster(
             for (start_idx..end_idx) |ss| {
                 const cx = ctx.ss_grid.coords[2 * ss];
                 const cy = ctx.ss_grid.coords[2 * ss + 1];
-                ss_ref.fillFromCentreCoords(cx, cy, ctx.interp_ref);
+                ss_ref.fillFromCentreCoords(InterpF, cx, cy, ctx.interp_ref);
                 ss_ref.shiftToLocalCoordinates(cx, cy);
                 opt.resetParams();
 
@@ -132,6 +140,7 @@ pub fn runRaster(
                 if (ss_ref.sum != 0.0) {
                     if (fft_f32) |*ws| {
                         const peak = ws.singleWindowFftccPeakCentre(
+                            InterpF,
                             cx,
                             cy,
                             0.0,
@@ -144,6 +153,7 @@ pub fn runRaster(
                         opt.setRigidDisplacement(peak.peak_x, peak.peak_y);
                     } else if (fft_f64) |*ws| {
                         const peak = ws.singleWindowFftccPeakCentre(
+                            InterpF,
                             cx,
                             cy,
                             0.0,
@@ -182,23 +192,28 @@ pub fn runRaster(
 }
 
 pub fn runMultiwindowRasterScalar(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     pyramid: *multiwindow_mod.MultiwindowPyramid,
     conf: config.Config,
     results_ref: *const results_mod.ResultArrays,
     results_def: *results_mod.ResultArrays,
 ) !void {
     try pyramid.calcRigidDisplacements(
+        InterpF,
         allocator,
         exec,
         interp_ref,
         interp_def,
-        conf.fft_precision,
+        conf.precision_mode.fftIsF32(),
     );
     try runFinestRasterScalar(
+        InterpF,
+        SolverF,
         allocator,
         exec,
         interp_ref,
@@ -211,10 +226,12 @@ pub fn runMultiwindowRasterScalar(
 }
 
 pub fn runFinestRasterScalar(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     finest: *const multiwindow_mod.WindowLevel,
     conf: config.Config,
     results_ref: *const results_mod.ResultArrays,
@@ -227,8 +244,8 @@ pub fn runFinestRasterScalar(
 
     const Ctx = struct {
         allocator: std.mem.Allocator,
-        interp_ref: *const interp_mod.Interpolator,
-        interp_def: *const interp_mod.Interpolator,
+        interp_ref: *const interp_mod.Interpolator(InterpF),
+        interp_def: *const interp_mod.Interpolator(InterpF),
         finest: *const multiwindow_mod.WindowLevel,
         conf: config.Config,
         results_ref: *const results_mod.ResultArrays,
@@ -239,13 +256,19 @@ pub fn runFinestRasterScalar(
             const ss_grid = &ctx.finest.grid;
             const size_x: usize = @intCast(ss_grid.size_x);
             const size_y: usize = @intCast(ss_grid.size_y);
-            var ss_ref = subset_mod.Subset(f64, true).init(ctx.allocator, size_x, size_y) catch
-                return;
+            var ss_ref = subset_mod.Subset(SolverF, true).init(
+                ctx.allocator,
+                size_x,
+                size_y,
+            ) catch return;
             defer ss_ref.deinit(ctx.allocator);
-            var ss_def = subset_mod.Subset(f64, true).init(ctx.allocator, size_x, size_y) catch
-                return;
+            var ss_def = subset_mod.Subset(SolverF, true).init(
+                ctx.allocator,
+                size_x,
+                size_y,
+            ) catch return;
             defer ss_def.deinit(ctx.allocator);
-            var opt = optimizer_mod.Optimizer.init(
+            var opt = optimizer_mod.Optimizer(InterpF, SolverF).init(
                 ctx.allocator,
                 ctx.conf.optimizer,
                 ctx.conf.shape_func,
@@ -286,7 +309,7 @@ pub fn runFinestRasterScalar(
                     ctx.results_def.setSubset(res, ss);
                     continue;
                 }
-                ss_ref.fillFromCentreCoords(cx, cy, ctx.interp_ref);
+                ss_ref.fillFromCentreCoords(InterpF, cx, cy, ctx.interp_ref);
                 ss_ref.shiftToLocalCoordinates(cx, cy);
                 opt.resetParams();
                 opt.setRigidDisplacement(init_u, init_v);
@@ -322,23 +345,28 @@ pub fn runFinestRasterScalar(
 }
 
 pub fn runMultiwindowRasterSimd(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     pyramid: *multiwindow_mod.MultiwindowPyramid,
     conf: config.Config,
     results_ref: *const results_mod.ResultArrays,
     results_def: *results_mod.ResultArrays,
 ) !void {
     try pyramid.calcRigidDisplacements(
+        InterpF,
         allocator,
         exec,
         interp_ref,
         interp_def,
-        conf.fft_precision,
+        conf.precision_mode.fftIsF32(),
     );
     try runFinestRasterSimd(
+        InterpF,
+        SolverF,
         allocator,
         exec,
         interp_ref,
@@ -351,10 +379,12 @@ pub fn runMultiwindowRasterSimd(
 }
 
 pub fn runFinestRasterSimd(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     finest: *const multiwindow_mod.WindowLevel,
     conf: config.Config,
     results_ref: *const results_mod.ResultArrays,
@@ -365,11 +395,12 @@ pub fn runFinestRasterSimd(
         return;
     }
 
-    const S = buildconfig.S;
+    const OptSimd = optimizer_simd.OptimizerSimd(InterpF, SolverF);
+    const S = OptSimd.S;
     const Ctx = struct {
         allocator: std.mem.Allocator,
-        interp_ref: *const interp_mod.Interpolator,
-        interp_def: *const interp_mod.Interpolator,
+        interp_ref: *const interp_mod.Interpolator(InterpF),
+        interp_def: *const interp_mod.Interpolator(InterpF),
         finest: *const multiwindow_mod.WindowLevel,
         conf: config.Config,
         results_ref: *const results_mod.ResultArrays,
@@ -379,7 +410,7 @@ pub fn runFinestRasterSimd(
             const ctx: *@This() = @ptrCast(@alignCast(ctx_ptr));
             const size_x: usize = @intCast(ctx.finest.grid.size_x);
             const size_y: usize = @intCast(ctx.finest.grid.size_y);
-            var opt_simd = optimizer_simd.OptimizerSimd.init(
+            var opt_simd = OptSimd.init(
                 ctx.allocator,
                 ctx.conf.shape_func,
                 ctx.conf.corr_crit,
@@ -490,23 +521,28 @@ pub fn runFinestRasterSimd(
 }
 
 pub fn runMultiwindowRasterRepair(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     pyramid: *multiwindow_mod.MultiwindowPyramid,
     conf: config.Config,
     results_ref: *const results_mod.ResultArrays,
     results_def: *results_mod.ResultArrays,
 ) !void {
     try pyramid.calcRigidDisplacements(
+        InterpF,
         allocator,
         exec,
         interp_ref,
         interp_def,
-        conf.fft_precision,
+        conf.precision_mode.fftIsF32(),
     );
     try runFinestRasterRepair(
+        InterpF,
+        SolverF,
         allocator,
         exec,
         interp_ref,
@@ -519,10 +555,12 @@ pub fn runMultiwindowRasterRepair(
 }
 
 pub fn runFinestRasterRepair(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     finest: *const multiwindow_mod.WindowLevel,
     conf: config.Config,
     results_ref: *const results_mod.ResultArrays,
@@ -530,6 +568,8 @@ pub fn runFinestRasterRepair(
 ) !void {
     // Pass 0: fast 15-iteration SIMD raster pass over all active subsets.
     try runFinestRasterSimd(
+        InterpF,
+        SolverF,
         allocator,
         exec,
         interp_ref,
@@ -564,13 +604,14 @@ pub fn runFinestRasterRepair(
     const half_x: f64 = @floatFromInt(@divTrunc(ss_grid.size_x, 2));
     const half_y: f64 = @floatFromInt(@divTrunc(ss_grid.size_y, 2));
 
-    const S = buildconfig.S;
+    const OptSimd = optimizer_simd.OptimizerSimd(InterpF, SolverF);
+    const S = OptSimd.S;
     const num_params = config.numShapeParams(conf.shape_func);
 
     const Ctx = struct {
         allocator: std.mem.Allocator,
-        interp_ref: *const interp_mod.Interpolator,
-        interp_def: *const interp_mod.Interpolator,
+        interp_ref: *const interp_mod.Interpolator(InterpF),
+        interp_def: *const interp_mod.Interpolator(InterpF),
         ss_grid: *const subset_mod.SubsetGrid,
         conf: config.Config,
         num_params: usize,
@@ -583,7 +624,7 @@ pub fn runFinestRasterRepair(
             const ctx: *@This() = @ptrCast(@alignCast(ctx_ptr));
             const size_x: usize = @intCast(ctx.ss_grid.size_x);
             const size_y: usize = @intCast(ctx.ss_grid.size_y);
-            var opt_simd = optimizer_simd.OptimizerSimd.init(
+            var opt_simd = OptSimd.init(
                 ctx.allocator,
                 ctx.conf.shape_func,
                 ctx.conf.corr_crit,
@@ -741,21 +782,24 @@ pub fn runFinestRasterRepair(
 }
 
 pub fn runMultiwindowOnly(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     pyramid: *multiwindow_mod.MultiwindowPyramid,
     conf: config.Config,
     results_ref: *const results_mod.ResultArrays,
     results_def: *results_mod.ResultArrays,
 ) !void {
     try pyramid.calcRigidDisplacements(
+        InterpF,
         allocator,
         exec,
         interp_ref,
         interp_def,
-        conf.fft_precision,
+        conf.precision_mode.fftIsF32(),
     );
 
     const finest = pyramid.back();
@@ -766,8 +810,8 @@ pub fn runMultiwindowOnly(
 
     const Ctx = struct {
         allocator: std.mem.Allocator,
-        interp_ref: *const interp_mod.Interpolator,
-        interp_def: *const interp_mod.Interpolator,
+        interp_ref: *const interp_mod.Interpolator(InterpF),
+        interp_def: *const interp_mod.Interpolator(InterpF),
         finest: *const multiwindow_mod.WindowLevel,
         conf: config.Config,
         results_ref: *const results_mod.ResultArrays,
@@ -778,11 +822,17 @@ pub fn runMultiwindowOnly(
             const ss_grid = &ctx.finest.grid;
             const size_x: usize = @intCast(ss_grid.size_x);
             const size_y: usize = @intCast(ss_grid.size_y);
-            var ss_ref = subset_mod.Subset(f64, true).init(ctx.allocator, size_x, size_y) catch
-                return;
+            var ss_ref = subset_mod.Subset(SolverF, true).init(
+                ctx.allocator,
+                size_x,
+                size_y,
+            ) catch return;
             defer ss_ref.deinit(ctx.allocator);
-            var ss_def = subset_mod.Subset(f64, true).init(ctx.allocator, size_x, size_y) catch
-                return;
+            var ss_def = subset_mod.Subset(SolverF, true).init(
+                ctx.allocator,
+                size_x,
+                size_y,
+            ) catch return;
             defer ss_def.deinit(ctx.allocator);
 
             for (start_idx..end_idx) |ss| {
@@ -798,10 +848,23 @@ pub fn runMultiwindowOnly(
 
                 const cx = ss_grid.coords[2 * ss];
                 const cy = ss_grid.coords[2 * ss + 1];
-                ss_ref.fillFromCentreCoords(cx, cy, ctx.interp_ref);
-                ss_def.fillFromShapeParams(cx, cy, res.p[0..2], ctx.interp_def, .rigid);
+                ss_ref.fillFromCentreCoords(InterpF, cx, cy, ctx.interp_ref);
+                const p_rigid = [2]SolverF{
+                    @floatCast(res.p[0]),
+                    @floatCast(res.p[1]),
+                };
+                ss_def.fillFromShapeParams(
+                    InterpF,
+                    cx,
+                    cy,
+                    &p_rigid,
+                    ctx.interp_def,
+                    .rigid,
+                );
 
-                const corr = subset_mod.zncc(ss_ref.vals, ss_def.vals);
+                const corr: f64 = @floatCast(
+                    subset_mod.zncc(SolverF, ss_ref.vals, ss_def.vals),
+                );
                 res.cost = corr;
                 res.converged = true;
                 res.valid_match = corr >= ctx.conf.threshold;
@@ -824,120 +887,150 @@ pub fn runMultiwindowOnly(
     try exec.runStaticRange(&ctx, Ctx.run, num_ss);
 }
 
-fn rgWorkerTask(
-    allocator: std.mem.Allocator,
-    io: std.Io,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
-    ss_grid: *const subset_mod.SubsetGrid,
-    conf: config.Config,
-    results_ref: *const results_mod.ResultArrays,
-    results_def: *results_mod.ResultArrays,
-    queue: *rg_mod.QueueGlobal,
-    computed_mask: []std.atomic.Value(u8),
-    fft_u: ?[]const f64,
-    fft_v: ?[]const f64,
-) std.Io.Cancelable!void {
-    const size_x: usize = @intCast(ss_grid.size_x);
-    const size_y: usize = @intCast(ss_grid.size_y);
-    var ss_ref = subset_mod.Subset(f64, true).init(allocator, size_x, size_y) catch return;
-    defer ss_ref.deinit(allocator);
-    var ss_def = subset_mod.Subset(f64, true).init(allocator, size_x, size_y) catch return;
-    defer ss_def.deinit(allocator);
-    var opt = optimizer_mod.Optimizer.init(
-        allocator,
-        conf.optimizer,
-        conf.shape_func,
-        conf.corr_crit,
-        conf.max_iter,
-        conf.precision,
-        conf.threshold,
-        size_x * size_y,
-    ) catch return;
-    defer opt.deinit(allocator);
+fn RgWorker(comptime InterpF: type, comptime SolverF: type) type {
+    return struct {
+        fn task(
+            allocator: std.mem.Allocator,
+            io: std.Io,
+            interp_ref: *const interp_mod.Interpolator(InterpF),
+            interp_def: *const interp_mod.Interpolator(InterpF),
+            ss_grid: *const subset_mod.SubsetGrid,
+            conf: config.Config,
+            results_ref: *const results_mod.ResultArrays,
+            results_def: *results_mod.ResultArrays,
+            queue: *rg_mod.QueueGlobal,
+            computed_mask: []std.atomic.Value(u8),
+            fft_u: ?[]const f64,
+            fft_v: ?[]const f64,
+        ) std.Io.Cancelable!void {
+            const size_x: usize = @intCast(ss_grid.size_x);
+            const size_y: usize = @intCast(ss_grid.size_y);
+            var ss_ref = subset_mod.Subset(SolverF, true).init(
+                allocator,
+                size_x,
+                size_y,
+            ) catch return;
+            defer ss_ref.deinit(allocator);
+            var ss_def = subset_mod.Subset(SolverF, true).init(
+                allocator,
+                size_x,
+                size_y,
+            ) catch return;
+            defer ss_def.deinit(allocator);
+            var opt = optimizer_mod.Optimizer(InterpF, SolverF).init(
+                allocator,
+                conf.optimizer,
+                conf.shape_func,
+                conf.corr_crit,
+                conf.max_iter,
+                conf.precision,
+                conf.threshold,
+                size_x * size_y,
+            ) catch return;
+            defer opt.deinit(allocator);
 
-    const img_w: f64 = @floatFromInt(interp_def.pxHori());
-    const img_h: f64 = @floatFromInt(interp_def.pxVert());
-    const half_x: f64 = @floatFromInt(@divTrunc(ss_grid.size_x, 2));
-    const half_y: f64 = @floatFromInt(@divTrunc(ss_grid.size_y, 2));
+            const img_w: f64 = @floatFromInt(interp_def.pxHori());
+            const img_h: f64 = @floatFromInt(interp_def.pxVert());
+            const half_x: f64 = @floatFromInt(@divTrunc(ss_grid.size_x, 2));
+            const half_y: f64 = @floatFromInt(@divTrunc(ss_grid.size_y, 2));
 
-    var temp_neigh: [4]rg_mod.RgPoint = undefined;
+            var temp_neigh: [4]rg_mod.RgPoint = undefined;
 
-    while (queue.pop(io)) |current| {
-        var push_count: usize = 0;
+            while (queue.pop(io)) |current| {
+                var push_count: usize = 0;
 
-        for (ss_grid.neighborsOf(current.idx)) |nidx_i| {
-            const nidx: usize = @intCast(nidx_i);
-            const prev_flag = computed_mask[nidx].swap(1, .acq_rel);
-            if (prev_flag != 0) {
-                continue;
-            }
+                for (ss_grid.neighborsOf(current.idx)) |nidx_i| {
+                    const nidx: usize = @intCast(nidx_i);
+                    const prev_flag = computed_mask[nidx].swap(1, .acq_rel);
+                    if (prev_flag != 0) {
+                        continue;
+                    }
 
-            var nres = optimizer_mod.OptResult{};
-            if (!ss_grid.active_ss[nidx]) {
-                results_def.setSubset(nres, nidx);
-                continue;
-            }
+                    var nres = optimizer_mod.OptResult{};
+                    if (!ss_grid.active_ss[nidx]) {
+                        results_def.setSubset(nres, nidx);
+                        continue;
+                    }
 
-            const cx = ss_grid.coords[2 * nidx];
-            const cy = ss_grid.coords[2 * nidx + 1];
-            ss_ref.fillFromCentreCoords(cx, cy, interp_ref);
-            ss_ref.shiftToLocalCoordinates(cx, cy);
+                    const cx = ss_grid.coords[2 * nidx];
+                    const cy = ss_grid.coords[2 * nidx + 1];
+                    ss_ref.fillFromCentreCoords(InterpF, cx, cy, interp_ref);
+                    ss_ref.shiftToLocalCoordinates(cx, cy);
 
-            if (results_def.valid_match[current.idx]) {
-                opt.copyParamsFromNeigh(
-                    results_def.p,
-                    results_def.cost,
-                    results_def.valid_match,
-                    ss_grid.neighborsOf(nidx),
-                    current.idx,
-                );
-                if (ss_ref.sum != 0.0 and !isOutOfFrame(
-                    conf.out_of_frame,
-                    cx,
-                    cy,
-                    opt.params[0],
-                    opt.params[1],
-                    half_x,
-                    half_y,
-                    img_w,
-                    img_h,
-                )) {
-                    nres = opt.solve(cx, cy, &ss_ref, &ss_def, interp_ref, interp_def, false);
+                    if (results_def.valid_match[current.idx]) {
+                        opt.copyParamsFromNeigh(
+                            results_def.p,
+                            results_def.cost,
+                            results_def.valid_match,
+                            ss_grid.neighborsOf(nidx),
+                            current.idx,
+                        );
+                        if (ss_ref.sum != 0.0 and !isOutOfFrame(
+                            conf.out_of_frame,
+                            cx,
+                            cy,
+                            @floatCast(opt.params[0]),
+                            @floatCast(opt.params[1]),
+                            half_x,
+                            half_y,
+                            img_w,
+                            img_h,
+                        )) {
+                            nres = opt.solve(
+                                cx,
+                                cy,
+                                &ss_ref,
+                                &ss_def,
+                                interp_ref,
+                                interp_def,
+                                false,
+                            );
+                        }
+                    } else if (fft_u != null and fft_v != null) {
+                        opt.copyParamsFromFft(nidx, fft_u.?, fft_v.?);
+                        if (ss_ref.sum != 0.0 and !isOutOfFrame(
+                            conf.out_of_frame,
+                            cx,
+                            cy,
+                            @floatCast(opt.params[0]),
+                            @floatCast(opt.params[1]),
+                            half_x,
+                            half_y,
+                            img_w,
+                            img_h,
+                        )) {
+                            nres = opt.solve(
+                                cx,
+                                cy,
+                                &ss_ref,
+                                &ss_def,
+                                interp_ref,
+                                interp_def,
+                                false,
+                            );
+                        }
+                    }
+
+                    nres.u += results_ref.u[nidx];
+                    nres.v += results_ref.v[nidx];
+                    results_def.setSubset(nres, nidx);
+                    temp_neigh[push_count] = .{ .idx = nidx, .val = nres.cost };
+                    push_count += 1;
                 }
-            } else if (fft_u != null and fft_v != null) {
-                opt.copyParamsFromFft(nidx, fft_u.?, fft_v.?);
-                if (ss_ref.sum != 0.0 and !isOutOfFrame(
-                    conf.out_of_frame,
-                    cx,
-                    cy,
-                    opt.params[0],
-                    opt.params[1],
-                    half_x,
-                    half_y,
-                    img_w,
-                    img_h,
-                )) {
-                    nres = opt.solve(cx, cy, &ss_ref, &ss_def, interp_ref, interp_def, false);
-                }
-            }
 
-            nres.u += results_ref.u[nidx];
-            nres.v += results_ref.v[nidx];
-            results_def.setSubset(nres, nidx);
-            temp_neigh[push_count] = .{ .idx = nidx, .val = nres.cost };
-            push_count += 1;
+                queue.pushSlice(io, temp_neigh[0..push_count]) catch return;
+            }
         }
-
-        queue.pushSlice(io, temp_neigh[0..push_count]) catch return;
-    }
+    };
 }
 
 fn processSeedsAndRunRg(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     ss_grid: *const subset_mod.SubsetGrid,
     conf: config.Config,
     snapped_seeds: []const config.SeedPoint,
@@ -961,11 +1054,11 @@ fn processSeedsAndRunRg(
 
     // Process seed points and their direct neighbors on the calling thread
     {
-        var ss_ref = try subset_mod.Subset(f64, true).init(allocator, size_x, size_y);
+        var ss_ref = try subset_mod.Subset(SolverF, true).init(allocator, size_x, size_y);
         defer ss_ref.deinit(allocator);
-        var ss_def = try subset_mod.Subset(f64, true).init(allocator, size_x, size_y);
+        var ss_def = try subset_mod.Subset(SolverF, true).init(allocator, size_x, size_y);
         defer ss_def.deinit(allocator);
-        var opt = try optimizer_mod.Optimizer.init(
+        var opt = try optimizer_mod.Optimizer(InterpF, SolverF).init(
             allocator,
             conf.optimizer,
             conf.shape_func,
@@ -986,7 +1079,7 @@ fn processSeedsAndRunRg(
         defer if (fft_f64) |*ws| ws.deinit(allocator);
 
         if (fft_u == null and stereo_info == null) {
-            if (conf.fft_precision == .f32) {
+            if (conf.precision_mode.fftIsF32()) {
                 fft_f32 = try fourier_mod.FftWorkspace(f32).init(allocator, win_x, win_y);
             } else {
                 fft_f64 = try fourier_mod.FftWorkspace(f64).init(allocator, win_x, win_y);
@@ -1008,35 +1101,40 @@ fn processSeedsAndRunRg(
             const cx = ss_grid.coords[2 * idx];
             const cy = ss_grid.coords[2 * idx + 1];
 
-            ss_ref.fillFromCentreCoords(cx, cy, interp_ref);
+            ss_ref.fillFromCentreCoords(InterpF, cx, cy, interp_ref);
             ss_ref.shiftToLocalCoordinates(cx, cy);
 
             if (stereo_info) |sinfo| {
-                const offset_x = if (sinfo.temporal_u) |tu| tu[idx] else 0.0;
-                const offset_y = if (sinfo.temporal_v) |tv| tv[idx] else 0.0;
-                const epi_x: usize = @intCast(2 * conf.epi_search_distance);
-                const epi_h = 2 * conf.epi_distance_threshold + ss_grid.size_y;
-                const epi_y: usize = @intCast(epi_h);
-                try stereo_mod.getRigidTranslationFromRectifiedFft(
-                    allocator,
-                    cx,
-                    cy,
-                    size_x,
-                    size_y,
-                    epi_x,
-                    epi_y,
-                    sinfo.fundamental,
-                    interp_ref,
-                    interp_def,
-                    offset_x,
-                    offset_y,
-                    opt.params[0..opt.num_params],
-                );
+                if (comptime InterpF == f64 and SolverF == f64) {
+                    const offset_x = if (sinfo.temporal_u) |tu| tu[idx] else 0.0;
+                    const offset_y = if (sinfo.temporal_v) |tv| tv[idx] else 0.0;
+                    const epi_x: usize = @intCast(2 * conf.epi_search_distance);
+                    const epi_h = 2 * conf.epi_distance_threshold + ss_grid.size_y;
+                    const epi_y: usize = @intCast(epi_h);
+                    try stereo_mod.getRigidTranslationFromRectifiedFft(
+                        allocator,
+                        cx,
+                        cy,
+                        size_x,
+                        size_y,
+                        epi_x,
+                        epi_y,
+                        sinfo.fundamental,
+                        interp_ref,
+                        interp_def,
+                        offset_x,
+                        offset_y,
+                        opt.params[0..opt.num_params],
+                    );
+                } else {
+                    unreachable;
+                }
             } else if (fft_u != null and fft_v != null) {
                 opt.copyParamsFromFft(idx, fft_u.?, fft_v.?);
             } else {
                 const peak = if (fft_f32) |*ws|
                     ws.singleWindowFftccPeakCentre(
+                        InterpF,
                         cx,
                         cy,
                         0.0,
@@ -1048,6 +1146,7 @@ fn processSeedsAndRunRg(
                     )
                 else
                     fft_f64.?.singleWindowFftccPeakCentre(
+                        InterpF,
                         cx,
                         cy,
                         0.0,
@@ -1078,7 +1177,7 @@ fn processSeedsAndRunRg(
                 const ncx = ss_grid.coords[2 * nidx];
                 const ncy = ss_grid.coords[2 * nidx + 1];
 
-                ss_ref.fillFromCentreCoords(ncx, ncy, interp_ref);
+                ss_ref.fillFromCentreCoords(InterpF, ncx, ncy, interp_ref);
                 ss_ref.shiftToLocalCoordinates(ncx, ncy);
                 opt.copyParamsFromNeigh(
                     results_def.p,
@@ -1102,8 +1201,9 @@ fn processSeedsAndRunRg(
         }
     }
 
+    const Worker = RgWorker(InterpF, SolverF);
     if (exec.workers_num <= 1) {
-        try rgWorkerTask(
+        try Worker.task(
             allocator,
             exec.io,
             interp_ref,
@@ -1123,7 +1223,7 @@ fn processSeedsAndRunRg(
 
         const helper_workers = exec.workers_num - 1;
         for (0..helper_workers) |_| {
-            group.async(exec.io, rgWorkerTask, .{
+            group.async(exec.io, Worker.task, .{
                 allocator,
                 exec.io,
                 interp_ref,
@@ -1138,7 +1238,7 @@ fn processSeedsAndRunRg(
                 fft_v,
             });
         }
-        try rgWorkerTask(
+        try Worker.task(
             allocator,
             exec.io,
             interp_ref,
@@ -1156,6 +1256,8 @@ fn processSeedsAndRunRg(
     }
 
     try rg_mod.retryBadPoints(
+        InterpF,
+        SolverF,
         allocator,
         exec,
         interp_ref,
@@ -1169,10 +1271,12 @@ fn processSeedsAndRunRg(
 }
 
 pub fn runSinglewindowRg(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     ss_grid: *const subset_mod.SubsetGrid,
     conf: config.Config,
     snapped_seeds: []const config.SeedPoint,
@@ -1180,6 +1284,8 @@ pub fn runSinglewindowRg(
     results_def: *results_mod.ResultArrays,
 ) !void {
     try processSeedsAndRunRg(
+        InterpF,
+        SolverF,
         allocator,
         exec,
         interp_ref,
@@ -1198,8 +1304,8 @@ pub fn runSinglewindowRg(
 pub fn runSinglewindowRgStereo(
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(f64),
+    interp_def: *const interp_mod.Interpolator(f64),
     ss_grid: *const subset_mod.SubsetGrid,
     conf: config.Config,
     snapped_seeds: []const config.SeedPoint,
@@ -1208,6 +1314,8 @@ pub fn runSinglewindowRgStereo(
     results_def: *results_mod.ResultArrays,
 ) !void {
     try processSeedsAndRunRg(
+        f64,
+        f64,
         allocator,
         exec,
         interp_ref,
@@ -1224,10 +1332,12 @@ pub fn runSinglewindowRgStereo(
 }
 
 pub fn runMultiwindowRg(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(InterpF),
+    interp_def: *const interp_mod.Interpolator(InterpF),
     pyramid: *multiwindow_mod.MultiwindowPyramid,
     conf: config.Config,
     snapped_seeds: []const config.SeedPoint,
@@ -1235,14 +1345,17 @@ pub fn runMultiwindowRg(
     results_def: *results_mod.ResultArrays,
 ) !void {
     try pyramid.calcRigidDisplacements(
+        InterpF,
         allocator,
         exec,
         interp_ref,
         interp_def,
-        conf.fft_precision,
+        conf.precision_mode.fftIsF32(),
     );
     const finest = pyramid.back();
     try processSeedsAndRunRg(
+        InterpF,
+        SolverF,
         allocator,
         exec,
         interp_ref,

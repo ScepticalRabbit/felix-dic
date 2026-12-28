@@ -185,11 +185,12 @@ pub fn shouldUpdateRef(
 }
 
 fn buildInterpolatorFromImage(
+    comptime InterpF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
     img: image_mod.Image,
     conf: config.Config,
-) !interp_mod.Interpolator {
+) !interp_mod.Interpolator(InterpF) {
     if (conf.image_filter_kernel > 1) {
         var filtered = try image_mod.cloneImage(img, allocator);
         defer image_mod.deinitImage(allocator, &filtered);
@@ -200,17 +201,23 @@ fn buildInterpolatorFromImage(
             conf.image_filter_sigma,
             &filtered,
         );
-        return interp_mod.Interpolator.init(allocator, exec, conf.interp_routine, filtered);
+        return interp_mod.Interpolator(InterpF).init(
+            allocator,
+            exec,
+            conf.interp_routine,
+            filtered,
+        );
     }
-    return interp_mod.Interpolator.init(allocator, exec, conf.interp_routine, img);
+    return interp_mod.Interpolator(InterpF).init(allocator, exec, conf.interp_routine, img);
 }
 
 fn buildInterpolatorFromFile(
+    comptime InterpF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
     path: []const u8,
     conf: config.Config,
-) !interp_mod.Interpolator {
+) !interp_mod.Interpolator(InterpF) {
     var img = try image_mod.readTiff(allocator, path);
     defer image_mod.deinitImage(allocator, &img);
     if (conf.image_filter_kernel > 1) {
@@ -222,15 +229,16 @@ fn buildInterpolatorFromFile(
             &img,
         );
     }
-    return interp_mod.Interpolator.init(allocator, exec, conf.interp_routine, img);
+    return interp_mod.Interpolator(InterpF).init(allocator, exec, conf.interp_routine, img);
 }
 
-fn imageToSliceF(
+fn imageToSlice(
+    comptime InterpF: type,
     allocator: std.mem.Allocator,
     img: image_mod.Image,
-) ![]buildconfig.F {
+) ![]InterpF {
     const num_px = img.width * img.height;
-    const out = try allocator.alloc(buildconfig.F, num_px);
+    const out = try allocator.alloc(InterpF, num_px);
     for (0..img.height) |yy| {
         const row_off = yy * img.width;
         for (0..img.width) |xx| {
@@ -240,12 +248,13 @@ fn imageToSliceF(
     return out;
 }
 
-fn loadFilteredImageFromMemoryF(
+fn loadFilteredImageFromMemory(
+    comptime InterpF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
     img: image_mod.Image,
     conf: config.Config,
-) ![]buildconfig.F {
+) ![]InterpF {
     if (conf.image_filter_kernel > 1) {
         var filtered = try image_mod.cloneImage(img, allocator);
         defer image_mod.deinitImage(allocator, &filtered);
@@ -256,17 +265,18 @@ fn loadFilteredImageFromMemoryF(
             conf.image_filter_sigma,
             &filtered,
         );
-        return imageToSliceF(allocator, filtered);
+        return imageToSlice(InterpF, allocator, filtered);
     }
-    return imageToSliceF(allocator, img);
+    return imageToSlice(InterpF, allocator, img);
 }
 
-fn loadFilteredImageFromFileF(
+fn loadFilteredImageFromFile(
+    comptime InterpF: type,
     allocator: std.mem.Allocator,
     exec: *parachunkexec.ParaChunkExecutor,
     path: []const u8,
     conf: config.Config,
-) ![]buildconfig.F {
+) ![]InterpF {
     var img = try image_mod.readTiff(allocator, path);
     defer image_mod.deinitImage(allocator, &img);
     if (conf.image_filter_kernel > 1) {
@@ -278,7 +288,7 @@ fn loadFilteredImageFromFileF(
             &img,
         );
     }
-    return imageToSliceF(allocator, img);
+    return imageToSlice(InterpF, allocator, img);
 }
 
 fn basenameOf(path: []const u8) []const u8 {
@@ -301,19 +311,22 @@ pub const ImageSource = union(enum) {
 
     fn loadInterp(
         self: ImageSource,
+        comptime InterpF: type,
         allocator: std.mem.Allocator,
         exec: *parachunkexec.ParaChunkExecutor,
         idx: usize,
         conf: config.Config,
-    ) !interp_mod.Interpolator {
+    ) !interp_mod.Interpolator(InterpF) {
         return switch (self) {
             .in_memory => |imgs| buildInterpolatorFromImage(
+                InterpF,
                 allocator,
                 exec,
                 imgs[idx],
                 conf,
             ),
             .file_paths => |paths| buildInterpolatorFromFile(
+                InterpF,
                 allocator,
                 exec,
                 paths[idx],
@@ -322,21 +335,24 @@ pub const ImageSource = union(enum) {
         };
     }
 
-    fn loadImageF(
+    fn loadImage(
         self: ImageSource,
+        comptime InterpF: type,
         allocator: std.mem.Allocator,
         exec: *parachunkexec.ParaChunkExecutor,
         idx: usize,
         conf: config.Config,
-    ) ![]buildconfig.F {
+    ) ![]InterpF {
         return switch (self) {
-            .in_memory => |imgs| loadFilteredImageFromMemoryF(
+            .in_memory => |imgs| loadFilteredImageFromMemory(
+                InterpF,
                 allocator,
                 exec,
                 imgs[idx],
                 conf,
             ),
-            .file_paths => |paths| loadFilteredImageFromFileF(
+            .file_paths => |paths| loadFilteredImageFromFile(
+                InterpF,
                 allocator,
                 exec,
                 paths[idx],
@@ -358,6 +374,54 @@ pub const ImageSource = union(enum) {
 };
 
 fn correlate2dCore(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    source: ImageSource,
+    width: usize,
+    height: usize,
+    roi_mask: []const bool,
+    conf: config.Config,
+) !results_mod.DicResults {
+    return switch (conf.precision_mode) {
+        .pure_f32 => correlate2dTyped(
+            f32,
+            f32,
+            allocator,
+            io,
+            source,
+            width,
+            height,
+            roi_mask,
+            conf,
+        ),
+        .pure_f64, .hybrid_fft_f32 => correlate2dTyped(
+            f64,
+            f64,
+            allocator,
+            io,
+            source,
+            width,
+            height,
+            roi_mask,
+            conf,
+        ),
+        .hybrid_solv_mixed => correlate2dTyped(
+            f32,
+            f64,
+            allocator,
+            io,
+            source,
+            width,
+            height,
+            roi_mask,
+            conf,
+        ),
+    };
+}
+
+fn correlate2dTyped(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
     io: std.Io,
     source: ImageSource,
@@ -451,15 +515,15 @@ fn correlate2dCore(
         }
     }
 
-    var interp_ref_l: ?interp_mod.Interpolator = if (!is_gpu)
-        try source.loadInterp(allocator, &exec, 0, conf)
+    var interp_ref_l: ?interp_mod.Interpolator(InterpF) = if (!is_gpu)
+        try source.loadInterp(InterpF, allocator, &exec, 0, conf)
     else
         null;
     defer if (interp_ref_l) |*iref| iref.deinit(allocator);
 
     const t_ref0 = std.Io.Clock.awake.now(io);
-    const ref_img_f: ?[]buildconfig.F = if (is_gpu)
-        try source.loadImageF(allocator, &exec, 0, conf)
+    const ref_img_f: ?[]InterpF = if (is_gpu)
+        try source.loadImage(InterpF, allocator, &exec, 0, conf)
     else
         null;
     defer if (ref_img_f) |buf| allocator.free(buf);
@@ -500,7 +564,13 @@ fn correlate2dCore(
             if (comptime buildconfig.gpu_enabled) {
                 const felix_hip = @import("felix_hip");
                 const t_fr0 = std.Io.Clock.awake.now(io);
-                const def_img_f = try source.loadImageF(allocator, &exec, img_num, conf);
+                const def_img_f = try source.loadImage(
+                    InterpF,
+                    allocator,
+                    &exec,
+                    img_num,
+                    conf,
+                );
                 defer allocator.free(def_img_f);
                 const t_load1 = std.Io.Clock.awake.now(io);
                 const host_load_ms = @as(
@@ -515,6 +585,8 @@ fn correlate2dCore(
                 else
                     null;
                 try runGpuFrame(
+                    InterpF,
+                    SolverF,
                     allocator,
                     ref_img_f.?,
                     def_img_f,
@@ -568,13 +640,15 @@ fn correlate2dCore(
                 }
             }
         } else {
-            var interp_def_l = try source.loadInterp(allocator, &exec, img_num, conf);
+            var interp_def_l = try source.loadInterp(InterpF, allocator, &exec, img_num, conf);
             defer interp_def_l.deinit(allocator);
             const iref_ptr = &interp_ref_l.?;
 
             if (conf.corr_strategy == .raster and conf.seed_strategy == .fft_single_win) {
                 results_def_l.reset();
                 try scans.runRaster(
+                    InterpF,
+                    SolverF,
                     allocator,
                     &exec,
                     iref_ptr,
@@ -599,7 +673,13 @@ fn correlate2dCore(
                 )) {
                     results_ref_l.copyFrom(results_def_l);
                     iref_ptr.deinit(allocator);
-                    interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
+                    interp_ref_l = try source.loadInterp(
+                        InterpF,
+                        allocator,
+                        &exec,
+                        img_num - 1,
+                        conf,
+                    );
 
                     const roi_updated = try roi_update.propagateRoi(
                         allocator,
@@ -639,6 +719,8 @@ fn correlate2dCore(
                 results_def_l.reset();
                 if (conf.corr_strategy == .fft_multi_win) {
                     try scans.runMultiwindowOnly(
+                        InterpF,
+                        SolverF,
                         allocator,
                         &exec,
                         &interp_ref_l.?,
@@ -650,6 +732,8 @@ fn correlate2dCore(
                     );
                 } else if (conf.corr_strategy == .rast_rel_simd) {
                     try reliability_simd.runMultiwindowRastRelSimd(
+                        InterpF,
+                        SolverF,
                         allocator,
                         &exec,
                         &interp_ref_l.?,
@@ -661,6 +745,8 @@ fn correlate2dCore(
                     );
                 } else if (conf.corr_strategy == .raster_repair) {
                     try scans.runMultiwindowRasterRepair(
+                        InterpF,
+                        SolverF,
                         allocator,
                         &exec,
                         &interp_ref_l.?,
@@ -672,6 +758,8 @@ fn correlate2dCore(
                     );
                 } else if (conf.corr_strategy == .raster_simd) {
                     try scans.runMultiwindowRasterSimd(
+                        InterpF,
+                        SolverF,
                         allocator,
                         &exec,
                         &interp_ref_l.?,
@@ -683,6 +771,8 @@ fn correlate2dCore(
                     );
                 } else {
                     try scans.runMultiwindowRasterScalar(
+                        InterpF,
+                        SolverF,
                         allocator,
                         &exec,
                         &interp_ref_l.?,
@@ -704,7 +794,13 @@ fn correlate2dCore(
                 )) {
                     results_ref_l.copyFrom(results_def_l);
                     iref_ptr.deinit(allocator);
-                    interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
+                    interp_ref_l = try source.loadInterp(
+                        InterpF,
+                        allocator,
+                        &exec,
+                        img_num - 1,
+                        conf,
+                    );
 
                     if (img_num > 1) {
                         var active_count: usize = 0;
@@ -729,6 +825,8 @@ fn correlate2dCore(
 
                 results_def_l.reset();
                 try scans.runSinglewindowRg(
+                    InterpF,
+                    SolverF,
                     allocator,
                     &exec,
                     &interp_ref_l.?,
@@ -748,7 +846,13 @@ fn correlate2dCore(
                 )) {
                     results_ref_l.copyFrom(results_def_l);
                     iref_ptr.deinit(allocator);
-                    interp_ref_l = try source.loadInterp(allocator, &exec, img_num - 1, conf);
+                    interp_ref_l = try source.loadInterp(
+                        InterpF,
+                        allocator,
+                        &exec,
+                        img_num - 1,
+                        conf,
+                    );
 
                     const roi_updated = try roi_update.propagateRoi(
                         allocator,
@@ -788,6 +892,8 @@ fn correlate2dCore(
                 results_def_l.reset();
                 if (conf.corr_strategy == .reliability_simd) {
                     try reliability_simd.runMultiwindowRgSimd(
+                        InterpF,
+                        SolverF,
                         allocator,
                         &exec,
                         &interp_ref_l.?,
@@ -801,6 +907,8 @@ fn correlate2dCore(
                 } else {
                     switch (conf.corr_strategy) {
                         .raster => try scans.runMultiwindowRasterScalar(
+                            InterpF,
+                            SolverF,
                             allocator,
                             &exec,
                             &interp_ref_l.?,
@@ -811,6 +919,8 @@ fn correlate2dCore(
                             &results_def_l,
                         ),
                         .raster_simd => try scans.runMultiwindowRasterSimd(
+                            InterpF,
+                            SolverF,
                             allocator,
                             &exec,
                             &interp_ref_l.?,
@@ -821,6 +931,8 @@ fn correlate2dCore(
                             &results_def_l,
                         ),
                         .raster_repair => try scans.runMultiwindowRasterRepair(
+                            InterpF,
+                            SolverF,
                             allocator,
                             &exec,
                             &interp_ref_l.?,
@@ -831,6 +943,8 @@ fn correlate2dCore(
                             &results_def_l,
                         ),
                         .rast_rel_simd => try reliability_simd.runMultiwindowRastRelSimd(
+                            InterpF,
+                            SolverF,
                             allocator,
                             &exec,
                             &interp_ref_l.?,
@@ -841,6 +955,8 @@ fn correlate2dCore(
                             &results_def_l,
                         ),
                         .reliability_simd => try reliability_simd.runMultiwindowRgSimd(
+                            InterpF,
+                            SolverF,
                             allocator,
                             &exec,
                             &interp_ref_l.?,
@@ -852,6 +968,8 @@ fn correlate2dCore(
                             &results_def_l,
                         ),
                         .reliability => try scans.runMultiwindowRg(
+                            InterpF,
+                            SolverF,
                             allocator,
                             &exec,
                             &interp_ref_l.?,
@@ -1105,13 +1223,13 @@ fn correlate3dCore(
         conf,
     );
 
-    var interp_ref_l = try source_l.loadInterp(allocator, &exec, 0, conf);
+    var interp_ref_l = try source_l.loadInterp(f64, allocator, &exec, 0, conf);
     defer interp_ref_l.deinit(allocator);
 
     // Frame 0: stereo reconstruction of reference pair (cam0_ref, cam1_ref)
     {
         const t_f0 = std.Io.Clock.awake.now(io);
-        var interp_ref_r = try source_r.loadInterp(allocator, &exec, 0, conf);
+        var interp_ref_r = try source_r.loadInterp(f64, allocator, &exec, 0, conf);
         defer interp_ref_r.deinit(allocator);
 
         switch (conf.stereo_seed_strategy) {
@@ -1149,6 +1267,8 @@ fn correlate3dCore(
             .fft_multi_win, .fft_multi_win_then_prev_frame => {
                 if (conf.corr_strategy == .reliability_simd) {
                     try reliability_simd.runMultiwindowRgSimd(
+                        f64,
+                        f64,
                         allocator,
                         &exec,
                         &interp_ref_l,
@@ -1161,6 +1281,8 @@ fn correlate3dCore(
                     );
                 } else {
                     try scans.runMultiwindowRg(
+                        f64,
+                        f64,
                         allocator,
                         &exec,
                         &interp_ref_l,
@@ -1208,9 +1330,9 @@ fn correlate3dCore(
 
     for (1..(num_def_img + 1)) |img_num| {
         const t_frame = std.Io.Clock.awake.now(io);
-        var interp_def_l = try source_l.loadInterp(allocator, &exec, img_num, conf);
+        var interp_def_l = try source_l.loadInterp(f64, allocator, &exec, img_num, conf);
         defer interp_def_l.deinit(allocator);
-        var interp_def_r = try source_r.loadInterp(allocator, &exec, img_num, conf);
+        var interp_def_r = try source_r.loadInterp(f64, allocator, &exec, img_num, conf);
         defer interp_def_r.deinit(allocator);
 
         const do_update = shouldUpdateRef(
@@ -1227,6 +1349,7 @@ fn correlate3dCore(
                     results_ref_r.copyFrom(results_def_r);
                     interp_ref_l.deinit(allocator);
                     interp_ref_l = try source_l.loadInterp(
+                        f64,
                         allocator,
                         &exec,
                         img_num - 1,
@@ -1257,6 +1380,8 @@ fn correlate3dCore(
                 results_def_r.reset();
 
                 try scans.runSinglewindowRg(
+                    f64,
+                    f64,
                     allocator,
                     &exec,
                     &interp_ref_l,
@@ -1300,6 +1425,7 @@ fn correlate3dCore(
                     results_ref_r.copyFrom(results_def_r);
                     interp_ref_l.deinit(allocator);
                     interp_ref_l = try source_l.loadInterp(
+                        f64,
                         allocator,
                         &exec,
                         img_num - 1,
@@ -1346,6 +1472,8 @@ fn correlate3dCore(
 
                 switch (conf.corr_strategy) {
                     .raster => try scans.runMultiwindowRasterScalar(
+                        f64,
+                        f64,
                         allocator,
                         &exec,
                         &interp_ref_l,
@@ -1356,6 +1484,8 @@ fn correlate3dCore(
                         &results_def_l,
                     ),
                     .raster_simd => try scans.runMultiwindowRasterSimd(
+                        f64,
+                        f64,
                         allocator,
                         &exec,
                         &interp_ref_l,
@@ -1366,6 +1496,8 @@ fn correlate3dCore(
                         &results_def_l,
                     ),
                     .raster_repair => try scans.runMultiwindowRasterRepair(
+                        f64,
+                        f64,
                         allocator,
                         &exec,
                         &interp_ref_l,
@@ -1376,6 +1508,8 @@ fn correlate3dCore(
                         &results_def_l,
                     ),
                     .rast_rel_simd => try reliability_simd.runMultiwindowRastRelSimd(
+                        f64,
+                        f64,
                         allocator,
                         &exec,
                         &interp_ref_l,
@@ -1386,6 +1520,8 @@ fn correlate3dCore(
                         &results_def_l,
                     ),
                     .reliability_simd => try reliability_simd.runMultiwindowRgSimd(
+                        f64,
+                        f64,
                         allocator,
                         &exec,
                         &interp_ref_l,
@@ -1397,6 +1533,8 @@ fn correlate3dCore(
                         &results_def_l,
                     ),
                     .reliability => try scans.runMultiwindowRg(
+                        f64,
+                        f64,
                         allocator,
                         &exec,
                         &interp_ref_l,
@@ -1453,6 +1591,8 @@ fn correlate3dCore(
                     .fft_multi_win => {
                         if (conf.corr_strategy == .reliability_simd) {
                             try reliability_simd.runMultiwindowRgSimd(
+                                f64,
+                                f64,
                                 allocator,
                                 &exec,
                                 &interp_ref_l,
@@ -1465,6 +1605,8 @@ fn correlate3dCore(
                             );
                         } else {
                             try scans.runMultiwindowRg(
+                                f64,
+                                f64,
                                 allocator,
                                 &exec,
                                 &interp_ref_l,
@@ -1497,6 +1639,8 @@ fn correlate3dCore(
                         }
                         switch (conf.corr_strategy) {
                             .raster => try scans.runFinestRasterScalar(
+                                f64,
+                                f64,
                                 allocator,
                                 &exec,
                                 &interp_ref_l,
@@ -1507,6 +1651,8 @@ fn correlate3dCore(
                                 &results_def_r,
                             ),
                             .raster_simd => try scans.runFinestRasterSimd(
+                                f64,
+                                f64,
                                 allocator,
                                 &exec,
                                 &interp_ref_l,
@@ -1517,6 +1663,8 @@ fn correlate3dCore(
                                 &results_def_r,
                             ),
                             .raster_repair => try scans.runFinestRasterRepair(
+                                f64,
+                                f64,
                                 allocator,
                                 &exec,
                                 &interp_ref_l,
@@ -1527,6 +1675,8 @@ fn correlate3dCore(
                                 &results_def_r,
                             ),
                             .rast_rel_simd => try reliability_simd.runFinestRastRelSimd(
+                                f64,
+                                f64,
                                 allocator,
                                 &exec,
                                 &interp_ref_l,
@@ -1553,6 +1703,8 @@ fn correlate3dCore(
                                 &results_def_r,
                             ),
                             .reliability_simd => try reliability_simd.runWarmStartRgSimd(
+                                f64,
+                                f64,
                                 allocator,
                                 &exec,
                                 &interp_ref_l,
@@ -1614,9 +1766,11 @@ fn correlate3dCore(
 }
 
 fn runGpuFrame(
+    comptime InterpF: type,
+    comptime SolverF: type,
     allocator: std.mem.Allocator,
-    img_ref: []const buildconfig.F,
-    img_def: []const buildconfig.F,
+    img_ref: []const InterpF,
+    img_def: []const InterpF,
     width: usize,
     height: usize,
     pyramid: *const multiwindow_mod.MultiwindowPyramid,
@@ -1629,14 +1783,16 @@ fn runGpuFrame(
         return error.GpuNotEnabled;
     } else {
         const felix_hip = @import("felix_hip");
-        const F = buildconfig.F;
 
         const num_levels = pyramid.levels.items.len;
-        const level_descs = try allocator.alloc(felix_hip.MwLevelDesc, num_levels);
+        const level_descs = try allocator.alloc(
+            felix_hip.MwLevelDesc(InterpF),
+            num_levels,
+        );
         defer allocator.free(level_descs);
 
-        // Allocate f32 coordinate conversions only when F == f32.
-        const coords_f32_list: ?[][]f32 = if (F == f32)
+        // Allocate f32 coordinate conversions only when InterpF == f32.
+        const coords_f32_list: ?[][]f32 = if (InterpF == f32)
             try allocator.alloc([]f32, num_levels)
         else
             null;
@@ -1649,7 +1805,7 @@ fn runGpuFrame(
         };
 
         for (pyramid.levels.items, 0..) |*lvl, ii| {
-            const coords_slice: []const F = if (F == f64)
+            const coords_slice: []const InterpF = if (InterpF == f64)
                 lvl.grid.coords
             else blk: {
                 const cbuf = try allocator.alloc(f32, lvl.grid.coords.len);
@@ -1686,15 +1842,15 @@ fn runGpuFrame(
             return;
         }
 
-        const out_u = try allocator.alloc(F, num_ss);
+        const out_u = try allocator.alloc(SolverF, num_ss);
         defer allocator.free(out_u);
-        const out_v = try allocator.alloc(F, num_ss);
+        const out_v = try allocator.alloc(SolverF, num_ss);
         defer allocator.free(out_v);
-        const out_cost = try allocator.alloc(F, num_ss);
+        const out_cost = try allocator.alloc(SolverF, num_ss);
         defer allocator.free(out_cost);
-        const out_ftol = try allocator.alloc(F, num_ss);
+        const out_ftol = try allocator.alloc(SolverF, num_ss);
         defer allocator.free(out_ftol);
-        const out_xtol = try allocator.alloc(F, num_ss);
+        const out_xtol = try allocator.alloc(SolverF, num_ss);
         defer allocator.free(out_xtol);
         const out_iter = try allocator.alloc(i32, num_ss);
         defer allocator.free(out_iter);
@@ -1702,10 +1858,10 @@ fn runGpuFrame(
         defer allocator.free(out_conv);
         const out_valid = try allocator.alloc(u8, num_ss);
         defer allocator.free(out_valid);
-        const out_p = try allocator.alloc(F, 6 * num_ss);
+        const out_p = try allocator.alloc(SolverF, 6 * num_ss);
         defer allocator.free(out_p);
 
-        var gpu_res = felix_hip.RasterResults{
+        var gpu_res = felix_hip.RasterResults(SolverF){
             .u = out_u,
             .v = out_v,
             .cost = out_cost,
@@ -1731,7 +1887,7 @@ fn runGpuFrame(
             .skip_full_subset => 2,
         };
 
-        const raster_cfg = felix_hip.RasterConfig{
+        const raster_cfg = felix_hip.RasterConfig(SolverF){
             .px_hori = @intCast(width),
             .px_vert = @intCast(height),
             .ss_size = conf.subset_size,
@@ -1740,7 +1896,7 @@ fn runGpuFrame(
             .fft_filter = pyramid.mwconf.fft_filter,
             .fft_filter_radius = pyramid.mwconf.fft_filter_radius,
             .gpu_chunk_size = if (conf.gpu_chunking == .auto) 65536 else 0,
-            .fft_use_f32 = conf.fft_precision == .f32,
+            .fft_use_f32 = conf.precision_mode.fftIsF32(),
             .temporal_seeding = conf.seed_strategy == .fft_multi_win_then_prev_frame,
             .precision = @floatCast(conf.precision),
             .threshold = @floatCast(conf.threshold),
@@ -1755,6 +1911,8 @@ fn runGpuFrame(
             null;
 
         try felix_hip.runRaster(
+            InterpF,
+            SolverF,
             allocator,
             img_ref,
             img_def,

@@ -74,8 +74,8 @@ pub fn Subset(comptime T: type, comptime store_coords: bool) type {
         const Self = @This();
 
         vals: []T,
-        x: if (store_coords) []f64 else void,
-        y: if (store_coords) []f64 else void,
+        x: if (store_coords) []T else void,
+        y: if (store_coords) []T else void,
         size_x: usize,
         size_y: usize,
         num_px: usize,
@@ -88,9 +88,9 @@ pub fn Subset(comptime T: type, comptime store_coords: bool) type {
             @memset(vals, 0);
 
             if (store_coords) {
-                const x_arr = try allocator.alloc(f64, num_px);
+                const x_arr = try allocator.alloc(T, num_px);
                 errdefer allocator.free(x_arr);
-                const y_arr = try allocator.alloc(f64, num_px);
+                const y_arr = try allocator.alloc(T, num_px);
                 errdefer allocator.free(y_arr);
                 @memset(x_arr, 0.0);
                 @memset(y_arr, 0.0);
@@ -127,18 +127,21 @@ pub fn Subset(comptime T: type, comptime store_coords: bool) type {
 
         pub fn shiftToLocalCoordinates(self: *Self, cx: f64, cy: f64) void {
             if (store_coords) {
+                const cx_t: T = @floatCast(cx);
+                const cy_t: T = @floatCast(cy);
                 for (0..self.num_px) |ii| {
-                    self.x[ii] -= cx;
-                    self.y[ii] -= cy;
+                    self.x[ii] -= cx_t;
+                    self.y[ii] -= cy_t;
                 }
             }
         }
 
         pub fn fillFromCentreCoords(
             self: *Self,
+            comptime InterpF: type,
             cx: f64,
             cy: f64,
-            interp: *const interp_mod.Interpolator,
+            interp: *const interp_mod.Interpolator(InterpF),
         ) void {
             const half_x = @as(f64, @floatFromInt(self.size_x - 1)) * 0.5;
             const half_y = @as(f64, @floatFromInt(self.size_y - 1)) * 0.5;
@@ -150,10 +153,12 @@ pub fn Subset(comptime T: type, comptime store_coords: bool) type {
                 for (0..self.size_x) |xx| {
                     const px_x = cx + @as(f64, @floatFromInt(xx)) - half_x;
                     if (store_coords) {
-                        self.x[count] = px_x;
-                        self.y[count] = px_y;
+                        self.x[count] = @floatCast(px_x);
+                        self.y[count] = @floatCast(px_y);
                     }
-                    const val: T = @floatCast(interp.eval(px_x, px_y));
+                    const val: T = @floatCast(
+                        interp.eval(@floatCast(px_x), @floatCast(px_y)),
+                    );
                     self.vals[count] = val;
                     sum_val += val;
                     count += 1;
@@ -164,34 +169,40 @@ pub fn Subset(comptime T: type, comptime store_coords: bool) type {
 
         pub fn fillFromShapeParams(
             self: *Self,
+            comptime InterpF: type,
             cx: f64,
             cy: f64,
-            params: []const f64,
-            interp: *const interp_mod.Interpolator,
+            params: []const T,
+            interp: *const interp_mod.Interpolator(InterpF),
             shape_func: config.ShapeFunc,
         ) void {
-            const half_x = @as(f64, @floatFromInt(self.size_x - 1)) * 0.5;
-            const half_y = @as(f64, @floatFromInt(self.size_y - 1)) * 0.5;
+            const half_x: T = @as(T, @floatFromInt(self.size_x - 1)) * 0.5;
+            const half_y: T = @as(T, @floatFromInt(self.size_y - 1)) * 0.5;
+            const cx_t: T = @floatCast(cx);
+            const cy_t: T = @floatCast(cy);
             var count: usize = 0;
             var sum_val: T = 0;
 
             for (0..self.size_y) |yy| {
-                const rel_y = @as(f64, @floatFromInt(yy)) - half_y;
+                const rel_y = @as(T, @floatFromInt(yy)) - half_y;
                 for (0..self.size_x) |xx| {
-                    const rel_x = @as(f64, @floatFromInt(xx)) - half_x;
+                    const rel_x = @as(T, @floatFromInt(xx)) - half_x;
                     const warped = shapefunc.warpPixelRuntime(
+                        T,
                         shape_func,
                         rel_x,
                         rel_y,
                         params,
                     );
-                    const px_x = warped.x + cx;
-                    const px_y = warped.y + cy;
+                    const px_x = warped.x + cx_t;
+                    const px_y = warped.y + cy_t;
                     if (store_coords) {
                         self.x[count] = px_x;
                         self.y[count] = px_y;
                     }
-                    const val: T = @floatCast(interp.eval(px_x, px_y));
+                    const val: T = @floatCast(
+                        interp.eval(@floatCast(px_x), @floatCast(px_y)),
+                    );
                     self.vals[count] = val;
                     sum_val += val;
                     count += 1;
@@ -339,12 +350,12 @@ pub fn createGrid(
     };
 }
 
-pub fn zncc(ref_vals: []const f64, def_vals: []const f64) f64 {
+pub fn zncc(comptime T: type, ref_vals: []const T, def_vals: []const T) T {
     const num_px = ref_vals.len;
-    const inv_n = 1.0 / @as(f64, @floatFromInt(num_px));
+    const inv_n: T = 1.0 / @as(T, @floatFromInt(num_px));
 
-    var mean_ref: f64 = 0.0;
-    var mean_def: f64 = 0.0;
+    var mean_ref: T = 0.0;
+    var mean_def: T = 0.0;
     for (0..num_px) |ii| {
         mean_ref += ref_vals[ii];
         mean_def += def_vals[ii];
@@ -352,9 +363,9 @@ pub fn zncc(ref_vals: []const f64, def_vals: []const f64) f64 {
     mean_ref *= inv_n;
     mean_def *= inv_n;
 
-    var ref_norm: f64 = 0.0;
-    var def_norm: f64 = 0.0;
-    var corr: f64 = 0.0;
+    var ref_norm: T = 0.0;
+    var def_norm: T = 0.0;
+    var corr: T = 0.0;
     for (0..num_px) |ii| {
         const diff_ref = ref_vals[ii] - mean_ref;
         const diff_def = def_vals[ii] - mean_def;

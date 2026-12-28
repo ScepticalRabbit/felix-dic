@@ -199,12 +199,13 @@ pub const WindowLevel = struct {
 
     fn runFftWorkers(
         comptime Real: type,
+        comptime InterpF: type,
         allocator: std.mem.Allocator,
         exec: *parachunkexec.ParaChunkExecutor,
         level: *WindowLevel,
         prev: *const WindowLevel,
-        interp_ref: *const interp_mod.Interpolator,
-        interp_def: *const interp_mod.Interpolator,
+        interp_ref: *const interp_mod.Interpolator(InterpF),
+        interp_def: *const interp_mod.Interpolator(InterpF),
         window_level: usize,
         search_area: usize,
     ) !void {
@@ -235,8 +236,8 @@ pub const WindowLevel = struct {
         const Ctx = struct {
             level: *WindowLevel,
             prev: *const WindowLevel,
-            interp_ref: *const interp_mod.Interpolator,
-            interp_def: *const interp_mod.Interpolator,
+            interp_ref: *const interp_mod.Interpolator(InterpF),
+            interp_def: *const interp_mod.Interpolator(InterpF),
             workspaces: []fourier_mod.FftWorkspace(Real),
             window_level: usize,
 
@@ -263,6 +264,7 @@ pub const WindowLevel = struct {
                         [2]f64{ 0.0, 0.0 };
 
                     const peak = ws.singleWindowFftccPeakCentre(
+                        InterpF,
                         cx,
                         cy,
                         prev_disp[0],
@@ -293,14 +295,15 @@ pub const WindowLevel = struct {
 
     pub fn calcRigidDisplacements(
         self: *WindowLevel,
+        comptime InterpF: type,
         allocator: std.mem.Allocator,
         exec: *parachunkexec.ParaChunkExecutor,
         prev: *const WindowLevel,
-        interp_ref: *const interp_mod.Interpolator,
-        interp_def: *const interp_mod.Interpolator,
+        interp_ref: *const interp_mod.Interpolator(InterpF),
+        interp_def: *const interp_mod.Interpolator(InterpF),
         window_level: usize,
         num_levels: usize,
-        fft_precision: config.FftPrecision,
+        fft_is_f32: bool,
         mwconf: *const config.MultiwindowConfig,
     ) !void {
         if (self.grid.num == 0 or self.grid.active_total == 0) {
@@ -312,9 +315,10 @@ pub const WindowLevel = struct {
         @memset(self.peak_amplitude, 0.0);
 
         const search_area: usize = @intCast(mwconf.search_area[window_level]);
-        if (fft_precision == .f32) {
+        if (fft_is_f32) {
             try runFftWorkers(
                 f32,
+                InterpF,
                 allocator,
                 exec,
                 self,
@@ -327,6 +331,7 @@ pub const WindowLevel = struct {
         } else {
             try runFftWorkers(
                 f64,
+                InterpF,
                 allocator,
                 exec,
                 self,
@@ -610,17 +615,19 @@ pub const MultiwindowPyramid = struct {
 
     pub fn calcRigidDisplacements(
         self: *MultiwindowPyramid,
+        comptime InterpF: type,
         allocator: std.mem.Allocator,
         exec: *parachunkexec.ParaChunkExecutor,
-        interp_ref: *const interp_mod.Interpolator,
-        interp_def: *const interp_mod.Interpolator,
-        fft_precision: config.FftPrecision,
+        interp_ref: *const interp_mod.Interpolator(InterpF),
+        interp_def: *const interp_mod.Interpolator(InterpF),
+        fft_is_f32: bool,
     ) !void {
         const num_levels = self.levels.items.len;
         for (0..num_levels) |lvl_idx| {
             const prev_idx = if (lvl_idx == 0) 0 else lvl_idx - 1;
             const prev_ptr = &self.levels.items[prev_idx];
             try self.levels.items[lvl_idx].calcRigidDisplacements(
+                InterpF,
                 allocator,
                 exec,
                 prev_ptr,
@@ -628,7 +635,7 @@ pub const MultiwindowPyramid = struct {
                 interp_def,
                 lvl_idx,
                 num_levels,
-                fft_precision,
+                fft_is_f32,
                 &self.mwconf,
             );
         }

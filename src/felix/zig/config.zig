@@ -87,9 +87,29 @@ pub const IncrementalCond = enum {
     iter,
 };
 
-pub const FftPrecision = enum {
-    f32,
-    f64,
+pub const PrecisionMode = enum {
+    pure_f32,
+    pure_f64,
+    hybrid_fft_f32,
+    hybrid_solv_mixed,
+
+    pub fn interpType(comptime mode: PrecisionMode) type {
+        return switch (mode) {
+            .pure_f32, .hybrid_solv_mixed => f32,
+            .pure_f64, .hybrid_fft_f32 => f64,
+        };
+    }
+
+    pub fn solverType(comptime mode: PrecisionMode) type {
+        return switch (mode) {
+            .pure_f32 => f32,
+            .pure_f64, .hybrid_fft_f32, .hybrid_solv_mixed => f64,
+        };
+    }
+
+    pub fn fftIsF32(mode: PrecisionMode) bool {
+        return mode != .pure_f64;
+    }
 };
 
 pub const SeedPoint = struct {
@@ -159,7 +179,7 @@ pub const Config = struct {
     print_level: PrintLevel = .none,
     incremental_cond: IncrementalCond = .off,
     incremental_val: f64 = 1.0,
-    fft_precision: FftPrecision = .f32,
+    precision_mode: PrecisionMode = .hybrid_fft_f32,
     gpu_chunking: GpuChunking = .auto,
     gpu_profile_csv: ?[]const u8 = null,
     image_filter_kernel: i32 = 5,
