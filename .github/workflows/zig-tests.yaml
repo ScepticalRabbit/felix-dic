@@ -2,7 +2,7 @@ name: Zig Tests
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
   pull_request:
     branches: [main, dev]
 
@@ -14,9 +14,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
+  build_and_test:
+    name: Zig Tests on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    runs-on: ${{ matrix.os }}
+    # Allow generous timeouts, especially for serial macOS runs (Zig + Python wheel & smoke).
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 240 || matrix.os == 'ubuntu-latest' && 90 || 60 }}
     defaults:
       run:
         working-directory: felix-dic
@@ -38,13 +45,74 @@ jobs:
         with:
           version: 0.17.1
 
-      - name: Install system dependencies
+      - name: Install system dependencies (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
           sudo apt-get install -y libtiff-dev
+
+      - name: Install system dependencies (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          brew install libtiff pkg-config
+          TIFF_PREFIX="$(brew --prefix libtiff)"
+          echo "PKG_CONFIG_PATH=${TIFF_PREFIX}/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+
+      - name: Install system dependencies (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          vcpkg install tiff:x64-windows
+          $vcpkgInstalled = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows"
+          Add-Content -Path $env:GITHUB_ENV -Value "PKG_CONFIG_PATH=$vcpkgInstalled\lib\pkgconfig"
+          Add-Content -Path $env:GITHUB_PATH -Value "$vcpkgInstalled\bin"
 
       - name: Run native unit tests
         run: zig build test-unit -Doptimize=Debug -Dsimd=on
 
       - name: Run native strain tests
         run: zig build test-strain -Doptimize=ReleaseSafe -Dsimd=on
+
+      # --- Serial macOS Python wheel build, clean-venv install & smoke tests ---
+      - name: Set up Python (macOS)
+        if: matrix.os == 'macos-latest'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: felix-dic/pyproject.toml
+
+      - name: Install Python build dependencies (macOS)
+        if: matrix.os == 'macos-latest'
+        run: python -m pip install --upgrade pip build pytest lagobind==2026.12.0 pyvale==2026.11.2
+
+      - name: Check generated ABI (macOS)
+        if: matrix.os == 'macos-latest'
+        env:
+          LAGOBIND_ZIG: system
+        run: lagobind gen --check
+
+      - name: Build Felix wheel (macOS)
+        if: matrix.os == 'macos-latest'
+        env:
+          LAGOBIND_ZIG: system
+        run: |
+          rm -rf dist
+          python -m build --wheel
+
+      - name: Install wheel into clean venv and run smoke tests (macOS)
+        if: matrix.os == 'macos-latest'
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYVISTA_OFF_SCREEN: "true"
+        run: |
+          CLEAN_DIR="$RUNNER_TEMP/felix-clean-smoke"
+          rm -rf "$CLEAN_DIR"
+          mkdir -p "$CLEAN_DIR"
+          cp dist/*.whl "$CLEAN_DIR/"
+          python -m venv "$CLEAN_DIR/venv"
+          "$CLEAN_DIR/venv/bin/python" -m pip install --upgrade pip
+          "$CLEAN_DIR/venv/bin/python" -m pip install "$CLEAN_DIR"/*.whl pytest pyvale==2026.11.2
+          "$CLEAN_DIR/venv/bin/python" -I -c "import felix; print('Imported felix from', felix.__file__)"
+          python scripts/prep_pyvale_examples.py --demos-only
+          "$CLEAN_DIR/venv/bin/python" -m pytest --pyargs felix.pytests -s -ra
