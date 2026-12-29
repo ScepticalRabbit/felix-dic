@@ -1,0 +1,75 @@
+[project]
+name = "Felix"
+summary = "High-performance native Zig 0.17.1 engine with HIP GPU backend and lagobind/Python bindings for 2D and 3D stereo digital image correlation (DIC) and strain analysis."
+docs = ["README.md", "dev/README.md", "dev/GPU.md"]
+
+[workflow]
+note = "Default to Stage 1. Never advance stages without explicit user direction; passing tests or completing a feature does not authorise binding propagation or cross-repo edits."
+
+[[workflow.stages]]
+name = "Stage 1 — Zig & HIP engine development (default)"
+summary = "Develop and refactor the native Zig DIC/strain core (`src/felix/zig/`) and HIP backend (`src/felix/hip/`); do not touch Python bindings or pyvale."
+commands = [
+    "zig fmt --check .",
+    "zig build test-unit",
+    "zig build test-strain",
+]
+
+[[workflow.stages]]
+name = "Stage 2 — Consolidation and full verification"
+summary = "Enter only on explicit user request; run ReleaseSafe 2D/3D parity suites and HIP GPU parity tests (when ROCm/HIP is available)."
+commands = [
+    "zig build test-parity -Doptimize=ReleaseSafe",
+    "zig build test-stereo -Doptimize=ReleaseSafe",
+    "zig build test-gpu",
+]
+
+[[workflow.stages]]
+name = "Stage 3 — Language bindings and integration"
+summary = "Enter only after explicit user approval; update Zig C ABI, regenerate bindings with `lagobind gen`, and run Python API/demo parity tests."
+commands = [
+    "lagobind gen",
+    ".venv/bin/python -m pytest",
+]
+
+[[commands]]
+title = "Additional verified targets"
+commands = [
+    "zig build run-all-demos",
+    "zig build python-library",
+]
+
+[[rules]]
+id = "FELIX-001"
+priority = "mandatory"
+instruction = "Preserve DIC and strain numerical conventions: image coordinates, pixel centres, displacement signs, shape-function parameter ordering (`RIGID`/`AFFINE`/`QUAD`), B-spline/Hermite interpolation, objective normalisation (`SSD`/`NSSD`/`ZNSSD`), convergence criteria, and validity/status reporting. Never conceal failed subsets by silently excluding them from aggregate metrics."
+compact = "Preserve DIC/strain conventions (coords, signs, shape-function order, interpolation, criteria, convergence); never hide failed subsets."
+
+[[rules]]
+id = "FELIX-002"
+priority = "mandatory"
+instruction = "Separate image preparation and reusable precomputation from correlation hot loops; keep subset, pixel, and iterative solver loops free of allocation, I/O, logging, and redundant per-sample validation."
+compact = "Separate image prep from correlation; keep subset/pixel/solver loops free of allocs, I/O, logging, and per-sample validation."
+
+[[rules]]
+id = "FELIX-003"
+priority = "mandatory"
+instruction = "Treat pyvale DIC as a read-only behavioural reference for parity verification and benchmarking under equivalent settings; do not modify pyvale or other upstream/downstream repositories without explicit scope approval."
+compact = "Treat pyvale DIC as a read-only parity/benchmark reference; do not modify pyvale or upstream/downstream repos."
+
+[[rules]]
+id = "FELIX-004"
+priority = "mandatory"
+instruction = "Reuse `lagomath` for general maths; do not make Felix depend on Riley or Feebee. Preserve existing SIMD kernels without imposing Lagomath's scalar-first SIMD gate on Felix's DIC kernels."
+compact = "Reuse `lagomath` for maths; never depend on Riley/Feebee; preserve Felix's DIC SIMD kernels."
+
+[[rules]]
+id = "FELIX-005"
+priority = "mandatory"
+instruction = "For the HIP GPU backend (`src/felix/hip/`, `.raster_gpu`/`.raster_repair_gpu`), verify GPU outputs against the CPU DIC implementation across supported precision modes (see `dev/GPU.md`) and keep CPU-only builds/tests functional without ROCm."
+compact = "Verify HIP GPU outputs against CPU DIC across precision modes (`dev/GPU.md`); keep CPU-only builds working without ROCm."
+
+[[rules]]
+id = "FELIX-006"
+priority = "recommended"
+instruction = "Verify interpolation, gradients, deformation mapping, objective evaluation, and solver updates independently using manufactured image pairs and finite-difference derivative checks where practical."
