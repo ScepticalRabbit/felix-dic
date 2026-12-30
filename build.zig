@@ -48,7 +48,18 @@ fn configureModuleLinks(
 }
 
 pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
+    const requested_target = b.standardTargetOptions(.{});
+    // Zig 0.17.1's bundled libcxxabi conflicts with MSVC 14.52's
+    // vcruntime_typeinfo.h when link_libcpp is enabled. Using the
+    // windows-gnu ABI still emits a standard COFF .lib import library
+    // and C-ABI DLL compatible with MSVC Cython extensions.
+    const target = if (requested_target.result.os.tag == .windows and
+        requested_target.result.abi == .msvc)
+    blk: {
+        var query = requested_target.query;
+        query.abi = .gnu;
+        break :blk b.resolveTargetQuery(query);
+    } else requested_target;
     const optimize = b.standardOptimizeOption(.{});
     const strip = b.option(
         bool,
