@@ -1,6 +1,6 @@
 <h1 align="center">Felix</h1>
 
-<p align="center"><strong>A high performance native Zig engine for 2D and 3D stereo digital image correlation (DIC) and strain analysis.</strong></p>
+<p align="center"><strong>A high performance engine for 2D and 3D stereo digital image correlation (DIC) in Zig.</strong></p>
 
 <p align="center">
   <a href="https://ziglang.org/download/"><img src="https://img.shields.io/badge/Zig-0.17.1-F7A41D?logo=zig&logoColor=white" alt="Zig version"></a>
