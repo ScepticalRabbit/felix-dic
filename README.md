@@ -4,10 +4,10 @@
 
 <p align="center">
   <a href="https://ziglang.org/download/"><img src="https://img.shields.io/badge/Zig-0.17.1-F7A41D?logo=zig&logoColor=white" alt="Zig version"></a>
-  <a href="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/zig-tests.yaml"><img src="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/zig-tests.yaml/badge.svg?branch=main" alt="Zig tests"></a>
+  <a href="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/zig-tests.yaml"><img src="https://img.shields.io/github/actions/workflow/status/ScepticalRabbit/felix-dic/zig-tests.yaml?branch=main&label=zig-tests" alt="Zig Tests"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white" alt="Supported Python versions"></a>
-  <a href="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/python-package.yaml"><img src="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/python-package.yaml/badge.svg?branch=main" alt="Python tests"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+  <a href="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/python-package.yaml"><img src="https://img.shields.io/github/actions/workflow/status/ScepticalRabbit/felix-dic/python-package.yaml?branch=main&label=python-tests" alt="Python Tests"></a>
+  <a href="https://github.com/ScepticalRabbit/felix-dic/blob/main/LICENSE"><img src="https://img.shields.io/github/license/ScepticalRabbit/felix-dic" alt="MIT license"></a>
 </p>
 
 Felix (`felix-dic`) is an experimental native Zig digital image correlation (DIC) engine developed as a translation and greenfield performance optimisation of the [`pyvale`](https://github.com/Computer-Aided-Validation-Laboratory/pyvale) DIC and strain modules. It supports 2D and 3D stereo displacement measurement (`ICGN` and `FALM` optimisers, `SSD`/`NSSD`/`ZNSSD` criteria, `RIGID`/`AFFINE`/`QUAD` shape functions, B-spline and Hermite interpolation, multiwindow and reliability-guided scanning, incremental reference updates, and DLT stereo triangulation) as well as 2D planar and 3D surface strain calculation (`Q4`/`Q9` local polynomial fitting across all five strain formulations).
