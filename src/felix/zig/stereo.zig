@@ -211,8 +211,8 @@ pub fn getRigidTranslationFromRectifiedFft(
     window_size_x: usize,
     window_size_y: usize,
     fund: Mat33,
-    interp_ref: *const interp_mod.Interpolator,
-    interp_def: *const interp_mod.Interpolator,
+    interp_ref: *const interp_mod.Interpolator(f64),
+    interp_def: *const interp_mod.Interpolator(f64),
     offset_x: f64,
     offset_y: f64,
     params_out: []f64,
@@ -220,7 +220,7 @@ pub fn getRigidTranslationFromRectifiedFft(
     var fft = try fourier_mod.FftWorkspace(f64).init(allocator, window_size_x, window_size_y);
     defer fft.deinit(allocator);
 
-    fft.fillRefSubsetAtCentre(cx, cy, ss_size_x, ss_size_y, interp_ref);
+    fft.fillRefSubsetAtCentre(f64, cx, cy, ss_size_x, ss_size_y, interp_ref);
 
     const epi = computeEpi(cx + offset_x, cy + offset_y, fund);
     const dir_x = epi.dir[0];

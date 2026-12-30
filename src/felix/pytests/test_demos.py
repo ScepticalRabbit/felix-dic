@@ -11,7 +11,6 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from lagobind.toolchain import ZigUnavailableError, select_zig_runner
 
 ROOT = Path.cwd()
 CASES = {
@@ -101,6 +100,23 @@ def _zig_demo_hash(zig, command):
     return digest.hexdigest()
 
 
+def _select_zig_runner() -> list[str]:
+    try:
+        from lagobind.toolchain import (
+            ZigUnavailableError,
+            select_zig_runner,
+        )
+    except ModuleNotFoundError:
+        zig_path = shutil.which("zig")
+        if zig_path is None:
+            pytest.skip("Zig is unavailable for demo parity")
+        return [zig_path]
+    try:
+        return select_zig_runner()
+    except ZigUnavailableError as err:
+        pytest.skip(f"Zig is unavailable for demo parity: {err}")
+
+
 @pytest.fixture(scope="session")
 def zig_demo_gold():
     if not (ROOT / "build.zig").is_file():
@@ -119,10 +135,7 @@ def zig_demo_gold():
         if os.environ.get("CI") == "true":
             pytest.fail(message)
         pytest.skip(message)
-    try:
-        zig = select_zig_runner()
-    except ZigUnavailableError as err:
-        pytest.skip(f"Zig is unavailable for demo parity: {err}")
+    zig = _select_zig_runner()
 
     expected = {name: _expected_outputs(name) for name in CASES}
     assert all(expected.values()), "Each native demo must produce at least one CSV"

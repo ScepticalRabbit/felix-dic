@@ -1,13 +1,13 @@
 <h1 align="center">Felix</h1>
 
-<p align="center"><strong>A high performance native Zig engine for 2D and 3D stereo digital image correlation (DIC) and strain analysis.</strong></p>
+<p align="center"><strong>A high performance engine for 2D and stereo digital image correlation (DIC) in Zig.</strong></p>
 
 <p align="center">
   <a href="https://ziglang.org/download/"><img src="https://img.shields.io/badge/Zig-0.17.1-F7A41D?logo=zig&logoColor=white" alt="Zig version"></a>
-  <a href="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/zig-tests.yaml"><img src="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/zig-tests.yaml/badge.svg?branch=main" alt="Zig tests"></a>
+  <a href="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/zig-tests.yaml"><img src="https://img.shields.io/github/actions/workflow/status/ScepticalRabbit/felix-dic/zig-tests.yaml?branch=main&label=zig-tests" alt="Zig Tests"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.11+-3776AB?logo=python&logoColor=white" alt="Supported Python versions"></a>
-  <a href="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/python-package.yaml"><img src="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/python-package.yaml/badge.svg?branch=main" alt="Python tests"></a>
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+  <a href="https://github.com/ScepticalRabbit/felix-dic/actions/workflows/python-package.yaml"><img src="https://img.shields.io/github/actions/workflow/status/ScepticalRabbit/felix-dic/python-package.yaml?branch=main&label=python-tests" alt="Python Tests"></a>
+  <a href="https://github.com/ScepticalRabbit/felix-dic/blob/main/LICENSE"><img src="https://img.shields.io/github/license/ScepticalRabbit/felix-dic" alt="MIT license"></a>
 </p>
 
 Felix (`felix-dic`) is an experimental native Zig digital image correlation (DIC) engine developed as a translation and greenfield performance optimisation of the [`pyvale`](https://github.com/Computer-Aided-Validation-Laboratory/pyvale) DIC and strain modules. It supports 2D and 3D stereo displacement measurement (`ICGN` and `FALM` optimisers, `SSD`/`NSSD`/`ZNSSD` criteria, `RIGID`/`AFFINE`/`QUAD` shape functions, B-spline and Hermite interpolation, multiwindow and reliability-guided scanning, incremental reference updates, and DLT stereo triangulation) as well as 2D planar and 3D surface strain calculation (`Q4`/`Q9` local polynomial fitting across all five strain formulations).
@@ -127,24 +127,24 @@ Pytest builds the Zig demos in ReleaseSafe and runs both versions with one solve
 
 ## Benchmarks
 
-Felix includes native Zig benchmark harnesses (`bench-ex04`, `bench-ex02`, `bench-strain`, `bench-stereo`) and Python comparison runners in [`./scripts/`](./scripts/) that compare `ReleaseFast` Felix against `pyvale`'s C++ engine under identical inputs, tolerances, and thread counts:
+Felix includes native Zig benchmark harnesses (`bench-ex04`, `bench-ex02`, `bench-strain`, `bench-stereo`) and Python comparison runners in [`./scripts/`](./scripts/). They compare native `ReleaseFast` Felix with pyvale C++ using the same input data, convergence tolerance and thread count. The DIC runners cap both engines at 24 iterations. Each engine uses its own implementation of stereo initialization.
 
 ```shell
-zig build -Doptimize=ReleaseFast
-.venv/bin/python scripts/compare_pyvale_bench.py --runs 5 --threads 1 4 8
-.venv/bin/python scripts/compare_pyvale_strain_bench.py --runs 5 --threads 1 4 8
-.venv/bin/python scripts/compare_pyvale_stereo_bench.py --runs 3 --threads 1 4 8
+.venv/bin/python scripts/compile_benchmarks.py ex04_dic_challenge ex02_plate_with_hole --optimize ReleaseFast
+.venv/bin/python scripts/compare_pyvale_bench.py --runs 5 --threads 8
+.venv/bin/python scripts/compare_pyvale_strain_bench.py --runs 5 --threads 4 8
+.venv/bin/python scripts/compare_pyvale_stereo_bench.py --runs 3 --threads 8
 ```
 
-Representative `ReleaseFast` speedups over `pyvale` C++ (median wall time, `f64`, `ICGN`):
+Measured on 26 December 2026 on an AMD Ryzen 7 8845HS with Felix `5e0eaa1`, Zig 0.17.1, Lagomath `a9071bf`, and pyvale 2026.11.2. Felix used `ReleaseFast`, `f64` and SIMD enabled. The table reports median wall time over five runs for 2D DIC and strain, and three for stereo. The 2D DIC timings include reading the TIFFs. The stereo and strain timings start with the images and displacement fields in memory, respectively.
 
 | Workload | Threads | Felix (ms) | pyvale C++ (ms) | Speedup |
 | --- | ---: | ---: | ---: | ---: |
-| 2D DIC — `ex04` DIC Challenge 2.0 (1 frame, 3,884 subsets) | 8 | 177.8 | 270.4 | **1.52×** |
-| 2D DIC — `ex02` Plate with a hole (11 frames, 13,343 subsets) | 8 | 3,278.3 | 4,147.4 | **1.27×** |
-| 2D Strain — `Q4 ALMANSI` (150×150×10 frames) | 4 | 43.0 | 86.1 | **2.00×** |
-| 2D Strain — `Q9 HENCKY` (150×150×10 frames) | 8 | 63.5 | 95.1 | **1.50×** |
-| 3D Stereo DIC — `ex09` Plate with a hole (11 stereo pairs) | 8 | 5,924.1 | 7,727.5 | **1.30×** |
+| 2D DIC — `ex04` DIC Challenge 2.0 (1 frame, 3,884 subsets) | 8 | 181.49 | 278.77 | **1.54×** |
+| 2D DIC — `ex02` Plate with a hole (11 frames, 13,343 subsets) | 8 | 3,408.89 | 4,492.27 | **1.32×** |
+| 2D Strain — `Q4 ALMANSI` (150×150×10 frames) | 4 | 54.49 | 88.68 | **1.63×** |
+| 2D Strain — `Q9 HENCKY` (150×150×10 frames) | 8 | 62.65 | 103.18 | **1.65×** |
+| 3D Stereo DIC — `ex09` Plate with a hole (11 stereo pairs) | 8 | 6,279.50 | 7,995.26 | **1.27×** |
 
 See [`log/why_zig_is_faster.md`](./log/why_zig_is_faster.md) for a breakdown of the performance differences and suggested C++ optimisations, and [`log/dic2d_toport.md`](./log/dic2d_toport.md) for deferred features (such as GLR/BMP image loading and HRDIC).
 

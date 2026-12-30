@@ -507,8 +507,13 @@ test "test_f32_and_f64_support_with_filter_and_fft" {
         }
     }
 
-    const fft_precs = [_]felix.FftPrecision{ .f32, .f64 };
-    for (fft_precs) |fft_prec| {
+    const prec_modes = [_]felix.PrecisionMode{
+        .pure_f32,
+        .pure_f64,
+        .hybrid_fft_f32,
+        .hybrid_solv_mixed,
+    };
+    for (prec_modes) |prec_mode| {
         for (OPTIMIZERS) |opt_kind| {
             var res = try felix.correlate2dImages(allocator, io, &imgs_f64, roi.mask, .{
                 .subset_size = 31,
@@ -516,7 +521,7 @@ test "test_f32_and_f64_support_with_filter_and_fft" {
                 .max_disp = 10,
                 .seed_strategy = .fft_multi_win,
                 .corr_strategy = .reliability,
-                .fft_precision = fft_prec,
+                .precision_mode = prec_mode,
                 .image_filter_kernel = 1,
                 .optimizer = opt_kind,
                 .num_threads = 1,
@@ -524,6 +529,52 @@ test "test_f32_and_f64_support_with_filter_and_fft" {
             });
             defer felix.deinitDicResults(allocator, &res);
             try validateRigid(&res, &gt, 0.01);
+        }
+    }
+}
+
+test "test_2d_incremental_ref_updates" {
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    const gt = [_]f64{ 1.0, 2.0, 3.0 };
+
+    var roi = try felix.initRectRoiMask(allocator, 400, 400, 25, 25, 25, 25);
+    defer felix.deinitRoiMask(allocator, &roi);
+    const center_seed = [_]felix.SeedPoint{.{ .x = 200, .y = 200 }};
+
+    var ref_img = try makeRandomImage(f64, allocator, 400, 400, 100);
+    defer felix.deinitImage(allocator, &ref_img);
+    var def1 = try rollImage(f64, allocator, ref_img, 1, -1);
+    defer felix.deinitImage(allocator, &def1);
+    var def2 = try rollImage(f64, allocator, ref_img, 2, -2);
+    defer felix.deinitImage(allocator, &def2);
+    var def3 = try rollImage(f64, allocator, ref_img, 3, -3);
+    defer felix.deinitImage(allocator, &def3);
+    const imgs = [_]felix.Image{ ref_img, def1, def2, def3 };
+
+    const strategies = [_]felix.CorrStrategy{ .raster, .raster_repair, .reliability };
+    const conds = [_]struct { cond: felix.IncrementalCond, val: f64 }{
+        .{ .cond = .image, .val = 1.0 },
+        .{ .cond = .image, .val = 2.0 },
+        .{ .cond = .cost, .val = 0.0 },
+        .{ .cond = .iter, .val = 1.0 },
+    };
+    for (strategies) |strat| {
+        for (conds) |cc| {
+            var res = try felix.correlate2dImages(allocator, io, &imgs, roi.mask, .{
+                .subset_size = 31,
+                .subset_step = 15,
+                .max_disp = 10,
+                .seed_strategy = .fft_multi_win,
+                .corr_strategy = strat,
+                .incremental_cond = cc.cond,
+                .incremental_val = cc.val,
+                .image_filter_kernel = 5,
+                .num_threads = 1,
+                .seeds = &center_seed,
+            });
+            defer felix.deinitDicResults(allocator, &res);
+            try validateRigid(&res, &gt, 0.02);
         }
     }
 }

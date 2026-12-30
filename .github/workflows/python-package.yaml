@@ -2,7 +2,7 @@ name: Python Package Build
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
   pull_request:
     branches: [main, dev]
 
@@ -15,8 +15,15 @@ concurrency:
 
 jobs:
   build_and_test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    name: Python Package Build & Test on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS Python wheel build & smoke runs serially on the macOS runner in zig-tests.yaml.
+        os: [ubuntu-latest, windows-latest]
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 45 }}
     defaults:
       run:
         working-directory: felix-dic
@@ -49,24 +56,68 @@ jobs:
           cache: pip
           cache-dependency-path: felix-dic/pyproject.toml
 
-      - name: Install system dependencies
+      - name: Install system dependencies (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
           sudo apt-get install -y libtiff-dev libglu1-mesa
 
-      - name: Install build and test dependencies
-        run: python -m pip install build pytest lagobind==2026.12.0 pyvale==2026.11.2
+      - name: Install system dependencies (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          vcpkg install tiff:x64-windows
+          $vcpkgInstalled = "$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows"
+          Add-Content -Path $env:GITHUB_ENV -Value "TIFF_LIB_DIR=$vcpkgInstalled\lib"
+          Add-Content -Path $env:GITHUB_ENV -Value "TIFF_BIN_DIR=$vcpkgInstalled\bin"
+          Add-Content -Path $env:GITHUB_ENV -Value "PKG_CONFIG_PATH=$vcpkgInstalled\lib\pkgconfig"
+          Add-Content -Path $env:GITHUB_PATH -Value "$vcpkgInstalled\bin"
+
+      - name: Install build dependencies
+        run: python -m pip install --upgrade pip build pytest lagobind==2026.12.0 pyvale==2026.12.1
 
       - name: Check generated ABI
         run: lagobind gen --check
 
-      - name: Build and install the Felix wheel
+      - name: Build the Felix wheel
+        shell: bash
         run: |
+          rm -rf dist
           python -m build --wheel
-          python -m pip install dist/*.whl
 
       - name: Prepare demo datasets
         run: python scripts/prep_pyvale_examples.py --demos-only
 
-      - name: Run Python tests and Zig demo parity
-        run: python -m pytest --pyargs felix.pytests -s -ra
+      - name: Install wheel into clean venv and run smoke tests (Ubuntu)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          CLEAN_DIR="$RUNNER_TEMP/felix-clean-smoke"
+          rm -rf "$CLEAN_DIR"
+          mkdir -p "$CLEAN_DIR"
+          cp dist/*.whl "$CLEAN_DIR/"
+          python -m venv "$CLEAN_DIR/venv"
+          "$CLEAN_DIR/venv/bin/python" -m pip install --upgrade pip
+          "$CLEAN_DIR/venv/bin/python" -m pip install "$CLEAN_DIR"/*.whl pytest pyvale==2026.12.1
+          "$CLEAN_DIR/venv/bin/python" -I -c "import felix; print('Imported felix from', felix.__file__)"
+          "$CLEAN_DIR/venv/bin/python" -m pytest --pyargs felix.pytests -s -ra
+
+      - name: Install wheel into clean venv and run smoke tests (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $cleanDir = Join-Path $env:RUNNER_TEMP 'felix-clean-smoke'
+          if (Test-Path $cleanDir) { Remove-Item -Recurse -Force $cleanDir }
+          New-Item -ItemType Directory -Path $cleanDir | Out-Null
+          Copy-Item dist\*.whl $cleanDir
+          python -m venv (Join-Path $cleanDir 'venv')
+          $venvPy = Join-Path $cleanDir 'venv\Scripts\python.exe'
+          & $venvPy -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $whl = (Get-ChildItem (Join-Path $cleanDir '*.whl')).FullName
+          & $venvPy -m pip install $whl pytest pyvale==2026.12.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $venvPy -I -c "import felix; print('Imported felix from', felix.__file__)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $venvPy -m pytest --pyargs felix.pytests -s -ra
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
