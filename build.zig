@@ -21,7 +21,12 @@ const TestEntry = struct {
     source_path: []const u8,
 };
 
-fn configureModuleLinks(b: *std.Build, mod: *std.Build.Module) void {
+fn configureModuleLinks(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    tiff_lib_dir: ?[]const u8,
+    mod: *std.Build.Module,
+) void {
     mod.addIncludePath(b.path("src/felix/c"));
     mod.addCSourceFile(.{
         .file = b.path("src/felix/c/pocketfft_wrapper.cpp"),
@@ -29,6 +34,16 @@ fn configureModuleLinks(b: *std.Build, mod: *std.Build.Module) void {
     });
     mod.link_libc = true;
     mod.link_libcpp = true;
+    if (tiff_lib_dir) |lib_dir| {
+        if (lib_dir.len > 0) {
+            mod.addLibraryPath(.{ .cwd_relative = lib_dir });
+            if (target.result.os.tag != .windows) {
+                mod.addRPath(.{ .cwd_relative = lib_dir });
+            }
+            mod.linkSystemLibrary("tiff", .{ .use_pkg_config = .no });
+            return;
+        }
+    }
     mod.linkSystemLibrary("tiff", .{});
 }
 
@@ -77,6 +92,11 @@ pub fn build(b: *std.Build) void {
         "gpu-arch",
         "AMD GPU offload architecture",
     ) orelse "gfx1103";
+    const tiff_lib_dir = b.option(
+        []const u8,
+        "tiff-lib-dir",
+        "Directory containing libtiff (defaults to TIFF_LIB_DIR env var)",
+    ) orelse b.graph.environ_map.get("TIFF_LIB_DIR");
 
     const cpu_opts = b.addOptions();
     cpu_opts.addOption(buildoptions.Options, "values", .{
@@ -113,7 +133,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "build_options", .module = cpu_build_options_mod },
         },
     });
-    configureModuleLinks(b, felix_cpu_module);
+    configureModuleLinks(b, target, tiff_lib_dir, felix_cpu_module);
 
     const rocm_lib = b.fmt("{s}/lib", .{rocm_path});
     const rocm_inc = b.fmt("{s}/include", .{rocm_path});
@@ -171,7 +191,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "felix_hip", .module = felix_hip_module },
         },
     });
-    configureModuleLinks(b, felix_gpu_module);
+    configureModuleLinks(b, target, tiff_lib_dir, felix_gpu_module);
 
     const felix_module = if (gpu_opt) felix_gpu_module else felix_cpu_module;
     b.modules.put(b.allocator, b.dupe("felix"), felix_module) catch @panic("OOM");
